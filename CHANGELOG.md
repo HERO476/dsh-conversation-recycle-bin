@@ -3,6 +3,18 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.28] — 2026-11-21
+
+0.3.27 的发布物与其 CI 之间还有一处不一致：`test/api.test.mjs` 里的 foreign-writer 用例是时间竞争的，而 `npm` 的 tarball 带着它（`files` 含 `test/*.mjs`）。本版只修这一点，不改运行时行为。
+
+### Fixed
+
+- **`hard delete: a log being written by another instance is not moved` 是竞态**：`assertNoForeignWriter` 在 `age >= grace` 时直接 return，根本不看第二次写入；用例只给 120 ms 窗口，于是本地通过、在最慢的 runner（node 24 + windows-latest）上用 seed 好的日志早已超窗而短路——复查没跑、移动成功、`assert.rejects` 失效。自 0.3.26 的 CI run 14 起，这条一直是红的。窗口放大到 5 s（注入的 `delay` 是瞬时实现，不增加耗时），并加一条正向断言：`logger.warn` 必须出现 `waiting`，证明复查真的跑了。将来把窗口改小会在任何机器上立刻红，而不是只在慢机器上偶发。
+
+### Verified
+
+CI 全绿：`node 22.15 / 24.x` × `ubuntu-latest / windows-latest` 四个 job 全部 success（此前只有 `node 24.x on windows-latest` 因上述竞态失败）。本地 `npm test` 12 文件全过。
+
 ## [0.3.27] — 2026-11-20
 
 桌面端 + 网页端审计（架构 / AppSec / 验收 三方独立评审）的落地。评审的结论是**功能面没找到跑不通的 bug，拦住发布的是验收链失效与两条声明不实**：宣称能验桌面宿主的两级门禁，一个在默认调用下指向了错的宿主（CLI 的 0.2.2-alpha.2），一个未认证就 exit 0。
