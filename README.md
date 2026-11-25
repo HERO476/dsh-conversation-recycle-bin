@@ -186,7 +186,7 @@ memory  →  messages  →  session/catalog
 | `auditMaxBytes` | `5242880`（5 MiB） | 审计文件字节上限，超出后压缩（64KB–1GB）。 |
 | `memory` | `enabled:true`、`adapters:["lingshu","generic-json","none"]`、`deleteMode:"trash"` | 记忆适配器段：`enabled`、`adapters`、`lessons`（灵枢）等。 |
 | `ui` | `showRowAction/showHeaderAction/batchDoubleConfirm` 均 `true` | 前端座位开关与批量二次确认。 |
-| `autoArchive` | `enabled:true`、`askOnUpgrade:true` | 归档 → 回收站。见 §4.5：`enabled` 既是运营方否决位，也是升级提示的预选答案；**是否真正执行取决于用户在设置页的回答**。 |
+| `autoArchive` | `enabled:true`、`askOnUpgrade:true`、`retentionMode:"hold"` | 归档 → 回收站。见 §4.5：`enabled` 既是运营方否决位，也是升级提示的预选答案；**是否真正执行取决于用户在设置页的回答**。`retentionMode` 决定归档条目是否按保留期销毁：`hold`（默认）永不自动删、`purge` 按 `trashRetentionDays` 清扫。 |
 | `feedback` | 见 §9.2 | 反馈邮件段（非机密）。 |
 
 `manifest.status` 只允许 `pending → trashed → restoring/restored / purging`。`GET /trash` 把**所有**条目都返回：`trashed` 进 `entries`（回收站 UI，可恢复/彻底删除），其余状态进 `incomplete`（设置页单独列出，提供「恢复」与「discard」两个出口，不再出现"失败了却没有任何清理入口"的死条目）。恢复顺序是删除的逆序：日志 → catalog → 记忆。
@@ -209,7 +209,7 @@ memory  →  messages  →  session/catalog
 
 审计归属：`audit.source` 现在按请求区分 `desktop-ui` / `web-ui`（client 发送 `x-conversation-recycle-bin-surface`），缺失或未知时退回进程级判断。
 
-### 4.5 归档 → 回收站（`autoArchive`，自动条目需手动彻底删除）
+### 4.5 归档 → 回收站（`autoArchive`；保留策略由 `retentionMode` 决定）
 
 把一个被**归档**的会话自动登记进回收站。**关联记忆永不被这条路径触碰**（入口硬编码 `includeMemory:false`，且 `performPurge` 对该来源的条目有 `E_MEMORY_GUARD` 兜底）。
 
@@ -223,7 +223,9 @@ memory  →  messages  →  session/catalog
 | 条目来源 | manifest 新增 `origin:"auto-archive"` 与 `archivedAt`。旧 manifest 没有 `origin`，按用户删除处理（兼容）。 |
 | 幂等 | 同一 `sessionId` 在 `pending/trashed/restoring/purging` 中最多一条；判定用既有 `trash.scanAll()`，不新增索引文件。`failed` 不算占用（允许重试），`pending` 复用（允许崩溃后收尾）。 |
 | 归属策略 | 自动路径**同样**逐会话跑 `evaluateSessionPolicy`：`protectedSessionIds`、`allowedWorkspaceRoots`、子代理/孤儿会话一律不登记，并以 `action:"auto-archive-skip"` 写入审计。 |
-| 审计归因 | 自动路径记 `actor:"system:archive-auto"`、`source:"auto-archive"`，并且**不写标题**（`title:null`），与 purge 的既有口径一致。 |
+| 审计归因 | 自动路径记 `actor:"system:archive-auto"`、`source:"auto-archive"`，并且**不写标题**（`title:null`），与 purge 的既有口径一致。跳过（限流 / 未找到 / 未归档 / 不可读）也写 `auto-archive-skip` 审计——宿主不重放事件，这是唯一能解释「为什么它没进回收站」的地方。 |
+| 保留策略 | `retentionMode: "hold"`（默认）→ 清扫一律 `deferred`，条目只能手动彻底删除，`/trash` 给 `hold:"auto-archive"` 且不下发倒计时。`"purge"` → 按 `trashRetentionDays` 清扫，倒计时恢复真实。**两种模式都不碰记忆。** |
+| 归属门禁 | `/archive-auto/ack` 与删除路由同权：它不删东西，但它是这条自动通道的**使能开关**，所以 `requireOwnerPeer: true` 时同样要求 owner。 |
 | 时钟护栏 | 同一进程内两次清扫间隔 > 24h 视为墙钟跳变（NTP 纠偏、快照恢复、手改时间）：本轮只推进高水位、不销毁，下一轮（6h 后）恢复正常。首次启动不设护栏——机器确实没运行，条目确实更旧。 |
 | 恢复语义 | 由归档产生的条目，快照里 `archived:true`；「恢复」对该来源强制**取消归档**，否则会「提示恢复成功、会话仍隐藏」。 |
 | 开关 | 三态 `unasked / on / off`，存 `<dataDir>/auto-archive.json`（不是配置：配置在激活期只读，没有写配置路由）。**`unasked` 永不执行**——「默认开启」表现为升级提示里预选「开启」，而不是替用户启动不可逆计时。关闭只挡**新增**；已在册条目照样留在回收站，直到用户手动彻底删除（保留期对自动条目不再生效，见本节开头）。 |
@@ -287,7 +289,7 @@ dsh-conversation-recycle-bin/
 │     ├─ auto-archive-store.js   # <dataDir>/auto-archive.json（三态状态，原子写）
 │     ├─ archive-hook.js         # 订阅 workspace/session-archived|unarchiving（同步、不外抛）
 │     └─ api.js                 # 同源 HTTP API、确认 token、限流
-└─ test/                        # 258 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟
+└─ test/                        # 284 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟
 ```
 
 ---
@@ -296,7 +298,7 @@ dsh-conversation-recycle-bin/
 
 ```powershell
 cd D:\Users\34332\AI\dsh-conversation-recycle-bin
-npm test                     # 依次跑 test/*.test.mjs（11 个文件、258 个用例）；任一失败仍会跑完全部再汇总
+npm test                     # 依次跑 test/*.test.mjs（12 个文件、284 个用例）；任一失败仍会跑完全部再汇总
 npm run check                # 语法 + manifest
 npm run check:host-api       # 静态契约：本机所装的 dsh 是否仍与插件的用法一致（含归档事件是否仍被发布；不需要 Host 在跑，也不需要会话）
 npm run check:host-runtime -- --launch=<桌面端 Host 启动 URL>   # 运行态：插件是否真的挂载并应答

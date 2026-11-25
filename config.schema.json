@@ -79,10 +79,15 @@
     "autoArchive": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Archive → recycle bin. An archived conversation automatically becomes a recycle-bin entry, and the retention sweep purges it after trashRetentionDays. Those entries never move conversation memory. The switch is genuinely three-state at runtime: this config is the operator veto and the pre-selected answer, while the user's own answer lives in <dataDir>/auto-archive.json, so Settings can toggle it without editing this file. Effective behaviour = enabled AND the user answered 'on': an unanswered prompt never starts a countdown.",
+      "description": "Archive → recycle bin. An archived conversation automatically becomes a recycle-bin entry. Those entries never move conversation memory. The switch is genuinely three-state at runtime: this config is the operator veto and the pre-selected answer, while the user's own answer lives in <dataDir>/auto-archive.json, so Settings can toggle it without editing this file. Effective behaviour = enabled AND the user answered 'on': an unanswered prompt never starts a countdown.",
       "properties": {
         "enabled": { "type": "boolean", "default": true, "description": "Master switch for the automatic path, and the default answer pre-selected in the one-time prompt. false removes the feature (and the prompt) for this deployment regardless of any stored answer." },
-        "askOnUpgrade": { "type": "boolean", "default": true, "description": "Show the one-time 'should archived conversations be moved to the recycle bin?' prompt in Settings after the upgrade. false never asks." }
+        "askOnUpgrade": { "type": "boolean", "default": true, "description": "Show the one-time 'should archived conversations be moved to the recycle bin?' prompt in Settings after the upgrade. false never asks." },
+        "retentionMode": {
+          "enum": ["hold", "purge"],
+          "default": "hold",
+          "description": "What happens to an archive-filed entry once trashRetentionDays passes. 'hold' (default): the sweep never retires it — archiving is a reversible 'tuck it away' action, so the entry stays until the user purges it by hand, and the UI shows a hold instead of a countdown. 'purge': swept like a user deletion, which is the original 'archived → bin → gone after N days' promise and is irreversible. Memory is never touched in either mode."
+        }
       }
     },
     "feedback": {

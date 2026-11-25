@@ -92,10 +92,11 @@
           # plugin trash (recoverable) or leave them untouched?
           deleteMode: trash
         # Archive → recycle bin. An archived conversation automatically becomes a
-        # recycle-bin entry. It is NOT purged by the retention sweep above,
-        # whatever `trashRetentionDays` says: the Host's archive contract is
-        # "hide the conversation, keep the log", so an automatic entry leaves only
-        # by a manual, confirmed purge. `trashRetentionDays` governs USER
+        # recycle-bin entry. Whether the retention sweep above also purges it is
+        # decided by `retentionMode` below: by default these entries leave only by
+        # a manual, confirmed purge, because the Host's archive contract is "hide
+        # the conversation, keep the log" and turning tidying up into data loss is
+        # not a default anyone should get. `trashRetentionDays` always governs USER
         # deletions. Those entries NEVER touch conversation memory, whatever
         # `memory.deleteMode` says.
         #
@@ -110,6 +111,16 @@
           # false = never show the one-time prompt (useful when you deploy for
           # others and do not want an in-app question).
           askOnUpgrade: true
+          # What happens to an archive-filed entry after `trashRetentionDays`:
+          #   hold  (default) — never swept; it leaves the bin only by a manual,
+          #                     confirmed purge, and the UI shows a hold instead of
+          #                     a countdown. Archiving is reversible, so the
+          #                     default must not turn it into data loss.
+          #   purge           — swept like a user deletion: the original
+          #                     "archived → bin → gone after N days" promise.
+          #                     Irreversible; turn it on deliberately.
+          # Conversation memory is never touched in either mode.
+          retentionMode: hold
         ui:
           showRowAction: true
           showHeaderAction: true

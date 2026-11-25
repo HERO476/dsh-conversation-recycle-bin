@@ -1194,9 +1194,9 @@ test('client: the archive-to-recycle-bin card is fully localised and posts its d
     return loaded.exported
   }
   const keys = [
-    'auto.title', 'auto.on', 'auto.off', 'auto.explain', 'auto.enabledOn', 'auto.enabledOff',
+    'auto.title', 'auto.on', 'auto.off', 'auto.explain', 'auto.explainPurge', 'auto.enabledOn', 'auto.enabledOff',
     'auto.unasked', 'auto.disabledByOperator', 'auto.noHook', 'auto.turnOn', 'auto.turnOff',
-    'auto.promptTitle', 'auto.promptBody', 'auto.promptAccept', 'auto.promptDecline',
+    'auto.promptTitle', 'auto.promptBody', 'auto.promptBodyPurge', 'auto.promptAccept', 'auto.promptDecline',
     'auto.savedOn', 'auto.savedOff', 'auto.originAuto', 'auto.revived', 'auto.baseSince',
   ]
   for (const localeId of ['en', 'zh-CN']) {
@@ -1205,9 +1205,14 @@ test('client: the archive-to-recycle-bin card is fully localised and posts its d
       const text = mod.__t(key)
       assert.notEqual(text, key, `${localeId} is missing ${key}`)
       assert.ok(String(text).trim().length > 0, `${localeId} has an empty ${key}`)
-      // A `{days}` placeholder nobody fills renders as a literal brace.
-      if (key === 'auto.explain' || key === 'auto.promptBody') {
+      // A `{days}` placeholder nobody fills renders as a literal brace. Only the
+      // `purge` copy promises a deadline; the default `hold` copy must NOT, or it
+      // would advertise a deletion the sweep will never perform.
+      if (key === 'auto.explainPurge' || key === 'auto.promptBodyPurge') {
         assert.match(String(text), /\{days\}/, `${localeId}/${key} must interpolate the retention window`)
+      }
+      if (key === 'auto.explain' || key === 'auto.promptBody') {
+        assert.doesNotMatch(String(text), /\{days\}/, `${localeId}/${key} must not promise a deadline`)
       }
     }
   }

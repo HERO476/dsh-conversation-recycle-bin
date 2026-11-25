@@ -854,14 +854,18 @@ test('security: the full origin authority is compared, not just the hostname', a
     })
     assert.equal(noPortDefault.status, 200)
 
-    // The desktop shell origin is trusted as same-origin (the Host's own fence
-    // compares against exactly `dsh-app://app`); any other host under that
-    // scheme is not.
-    const appShell = await call(fixture.api, '/preview', {
+    // The desktop shell origin is trusted as same-origin ONLY while the
+    // connection layer is also in force (the default). `dsh-app://app` is a
+    // string any local process can send, so in the degraded
+    // `requireConnection: false` composition — where the origin fence is the only
+    // one left — honouring it would be a one-header bypass. This fixture has no
+    // connection service, so it must refuse.
+    const appShellUntrusted = await call(fixture.api, '/preview', {
       body: { sessionIds: [S1] },
       headers: { origin: 'dsh-app://app' },
     })
-    assert.equal(appShell.status, 200)
+    assert.equal(appShellUntrusted.status, 403)
+    assert.equal(appShellUntrusted.body.error.code, 'E_FORBIDDEN_ORIGIN')
 
     const appShellImpostor = await call(fixture.api, '/preview', {
       body: { sessionIds: [S1] },
@@ -869,6 +873,24 @@ test('security: the full origin authority is compared, not just the hostname', a
     })
     assert.equal(appShellImpostor.status, 403)
     assert.equal(appShellImpostor.body.error.code, 'E_FORBIDDEN_ORIGIN')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('security: the desktop shell origin is trusted only with the connection fence present', async () => {
+  // The real desktop composition: a connection service exists, so `dsh-app://app`
+  // is defence-in-depth on top of it and stays trusted (the shell's forwarder
+  // normally strips Origin anyway, so this path must keep working when it does
+  // not).
+  const connection = { requestRejection: () => undefined }
+  const fixture = await makeFixture({ connection })
+  try {
+    const appShell = await call(fixture.api, '/preview', {
+      body: { sessionIds: [S1] },
+      headers: { origin: 'dsh-app://app' },
+    })
+    assert.equal(appShell.status, 200)
   } finally {
     await fixture.home.cleanup()
   }
@@ -3267,6 +3289,144 @@ test('trash: a discard token cannot purge', async () => {
     })
     assert.equal(wrongAction.status, 409)
     assert.equal(wrongAction.body.error.code, 'E_CONFIRM_INVALID')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+/* ================================================================== *
+ * 0.3.29 fixes
+ * ================================================================== */
+
+/**
+ * Archive one conversation the way the HOST does: it writes the ledger and has
+ * no idea a plugin caches it, so nothing invalidates that cache. `markArchived`
+ * additionally drops the cache because most tests want a clean read; this helper
+ * deliberately does not, which is the condition the stale-cache bug needs.
+ */
+async function markArchivedWithoutInvalidate(fixture, sessionId) {
+  const file = fixture.paths.workspaceFile
+  let document = {}
+  try {
+    document = JSON.parse(await readFile(file, 'utf8'))
+  } catch {
+    // first write
+  }
+  document.global = document.global ?? {}
+  document.global.archivedSessionIds = [...new Set([...(document.global.archivedSessionIds ?? []), sessionId])]
+  await writeFile(file, JSON.stringify(document), 'utf8')
+  fixture.workspaceRegistry.globalState.archived.add(sessionId)
+}
+
+test('auto: a stale workspace-state cache does not drop the second quick archive', async () => {
+  // The gateway reads `archived` through a 1.5 s TTL cache. Archiving B right after
+  // A used to read B as "not archived" and skip it silently: of two quick archives
+  // only the first reached the bin, with no error, no row and no audit record.
+  let fakeNow = Date.UTC(2026, 5, 1, 12, 0, 0)
+  const fixture = await makeAutoFixture({ clock: () => fakeNow, sessionIds: [S1, S2] })
+  try {
+    await call(fixture.api, '/archive-auto/ack', { body: { decision: 'on' } })
+    await markArchived(fixture, S1)
+    fixture.bus.fire('archived', S1)
+    await flushScheduled()
+    const first = await call(fixture.api, '/trash', { method: 'GET' })
+    assert.equal(first.body.entries.length, 1)
+
+    // Prime the cache with the world as it is now (S1 archived, S2 not).
+    await fixture.api.handler_services.gateway.inspect(S2)
+
+    // The Host archives S2 behind the plugin's back — no invalidation.
+    await markArchivedWithoutInvalidate(fixture, S2)
+    fixture.bus.fire('archived', S2)
+    await flushScheduled()
+
+    const after = await call(fixture.api, '/trash', { method: 'GET' })
+    assert.equal(after.body.entries.length, 2, 'both archives must reach the bin inside one 1.5 s window')
+    assert.deepEqual(after.body.entries.map((entry) => entry.sessionId).sort(), [S1, S2].sort())
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('auto: a skipped filing is auditable, not just a log line', async () => {
+  const fixture = await makeAutoFixture({ sessionIds: [S1, S2] })
+  try {
+    await call(fixture.api, '/archive-auto/ack', { body: { decision: 'on' } })
+    // S2 is not archived, so the automatic path must refuse. The host never
+    // replays the event, so the audit trail is the only place that can explain
+    // why this conversation is missing from the bin.
+    fixture.bus.fire('archived', S2)
+    await flushScheduled()
+    const trash = await call(fixture.api, '/trash', { method: 'GET' })
+    assert.equal(trash.body.entries.length, 0)
+
+    const audit = await call(fixture.api, '/audit?limit=30', { method: 'GET' })
+    const skip = audit.body.records.find((record) => record.action === 'auto-archive-skip' && record.sessionId === S2)
+    assert.ok(skip !== undefined, 'the skip must be recorded')
+    assert.equal(skip.code, 'not-archived')
+    assert.equal(skip.result, 'skipped')
+    assert.equal(skip.actor, 'system:archive-auto')
+    assert.equal(skip.title, null)
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('security: permanent-deletion tokens stay bounded', async () => {
+  // `POST /trash/confirm` issues a token for any string. Without a ceiling that
+  // Map grows for the life of the Host (no log, no UI symptom), and the DELETE
+  // plan map's cleanup never touched it.
+  const fixture = await makeFixture({ sessionIds: [S1] })
+  try {
+    const { issueTrashConfirmation, trashConfirmationCount, trashConfirmationMax } = fixture.api.__test
+    for (let index = 0; index < 600; index += 1) {
+      await issueTrashConfirmation(`trash-${index % 3}`, 'purge')
+    }
+    const size = trashConfirmationCount()
+    assert.ok(size <= trashConfirmationMax, `map must stay bounded, got ${size}`)
+    assert.ok(size > 0, 'the newest tokens must survive eviction')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('security: the archive switch is owner-gated like a deletion', async () => {
+  // `/archive-auto/ack` deletes nothing, but it ARMS the path that makes archived
+  // conversations disappear into the bin. Whoever may not delete may not arm it.
+  const nonOwner = { requestRejection: () => undefined, admit: () => ({ peer: { principal: { kind: 'share-viewer' } } }) }
+  const fixture = await makeFixture({ connection: nonOwner, configOverrides: { requireOwnerPeer: true } })
+  try {
+    const ack = await call(fixture.api, '/archive-auto/ack', { body: { decision: 'on' } })
+    assert.equal(ack.status, 403)
+    const state = await call(fixture.api, '/state', { method: 'GET' })
+    assert.notEqual(state.body.state.autoArchive.state, 'on', 'a refused ack must not change the answer')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('auto: retentionMode purge restores the 30-day promise for archive entries', async () => {
+  const fixture = await makeAutoFixture({ configOverrides: { autoArchive: { retentionMode: 'purge' } } })
+  try {
+    await call(fixture.api, '/archive-auto/ack', { body: { decision: 'on' } })
+    await markArchived(fixture, S1)
+    fixture.bus.fire('archived', S1)
+    await flushScheduled()
+    const trash = await call(fixture.api, '/trash', { method: 'GET' })
+    const entry = trash.body.entries[0]
+    assert.equal(entry.origin, 'auto-archive')
+    // Opting into purge makes the countdown real again.
+    assert.equal(entry.hold, null)
+    assert.equal(entry.daysLeft, 30)
+
+    const manifestPath = join(fixture.paths.trashDir, entry.trashId, 'manifest.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    manifest.deletedAt = Date.now() - 31 * 86_400_000
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8')
+
+    const swept = await fixture.api.__test.sweepExpiredTrash({ force: true })
+    assert.deepEqual(swept.purged, [entry.trashId], `sweep detail: ${JSON.stringify(swept)}`)
+    assert.deepEqual(swept.deferred ?? [], [])
   } finally {
     await fixture.home.cleanup()
   }

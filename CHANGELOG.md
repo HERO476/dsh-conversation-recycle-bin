@@ -3,6 +3,38 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.29] — 2026-11-25
+
+对 **桌面端 `@deepseek-ai/dsh-desktop 0.2.2-rc.5`（内含 `dsh-desktop-runtime 0.2.2-rc.5`）+ 插件 `v0.3.28`** 做的三方评审（架构 / 安全 / 验收）落地。基线：`npm test` 12 文件 / **284 例**、`npm run check` 9/9、`npm run check:host-api` 20/20。
+
+两个载体在**同一个 Host 进程**里（8468 由桌面端 `dsh-desktop-host` 自己监听，本机没有独立 `dsh web`），所以下面的缺陷对桌面端与浏览器入口**同时**成立；独立双 Host 的并发面仍未实测。
+
+### Fixed
+
+- **连续归档时第二个会话被静默丢弃（高）**：`runAutoArchive` 用 `gateway.inspect()` 判 `archived`，而 workspace 状态是 **1.5 秒 TTL 缓存**，这条路径**从不 invalidate**。归档 A 后 1.5 秒内归档 B，B 读到的是"归档"之前的世界 → `skipped: 'not-archived'`，只留一行 `info` 日志：**没有条目、没有报错、审计无痕**。同一文件的保留期清扫在 inspect 前**有** `gateway.invalidate()`，自动路径是漏掉的那一半。现在在 `inspect` 之前无条件 invalidate（纯内存操作，不违反"监听器不得 await I/O"的契约）。
+- **`trashConfirmations` 无上限、无过期清理（中）**：`cleanupConfirmations()` 清的是 DELETE 计划那份 Map，永久删除令牌这份**从不清**。`POST /trash/confirm` 对任意字符串都发 token，于是一个永远不花掉 token 的已认证客户端可以让 Host 内存单调增长（无日志、无 UI 症状，长跑的桌面端只会越来越卡）。现在有 TTL 清理 + 512 上限，且裁剪发生在插入之后，新发的 token 永不会被淘汰。
+- **自动入站的"跳过"不可审计（中）**：限流（120/h）、未找到、未归档、不可读，过去都只写 `logger.info`。宿主不重放事件，所以"我归档了它，回收站里没有"事后无据可查。现在这些分支统一写 `action: 'auto-archive-skip'` 的审计记录（`actor: 'system:archive-auto'`、`title: null`）。
+
+### Changed
+
+- **`/archive-auto/ack` 纳入 owner-only 门禁（中）**：它不删任何东西，但它是"归档→回收站"这条自动通道的**使能开关**——开了它，之后每个被归档的会话都会从侧栏消失并挂进回收站。谁能删就必须谁能开，否则非 owner 的已认证 peer 删不了东西却能制造同样效果。
+- **审计 `source` 与 `auto-archive.json` 的 `decidedBy` 不再取自客户端 header（中）**：`x-conversation-recycle-bin-surface` 是**声明**不是证明，任何已认证调用方都能从浏览器标签页发 `surface: desktop`，把每一条记录的归属改掉——而"是谁删的"正是审计存在的理由。现在一律用进程判定值，客户端的声明只作为 `claimedSource` 附记，不参与任何判断。
+- **`dsh-app://app` 只在 connection 闸门存在时才被信任（低–中）**：它是一行 header，任何本机进程都能发。默认部署还有 connection cookie 兜底，但 `requireConnection: false` 的降级组合里，同源栅栏是**唯一**一道，那时再信任这个字符串等于一行 header 就能过。
+- **归档订阅加了 `globalThis` 槽位与 disposer 身份守卫（低）**：与路由同款。重复 `apply` 过去会挂两份监听器（幂等能挡住重复条目，但每次归档多一次全量 `scanAll()`，且两个 attempt 互相竞争）；现在一个槽位只留一份，且被替换过的 fiber 不会拆掉别人的订阅。
+- **设置页文案按保留策略分支（低，但是"文案撒谎"类）**：`hold` 模式下卡片还在承诺「{days} 天后彻底删除」，而清扫永远不会做这件事。现在默认文案改为「一直保留，只有你手动彻底删除」，只有 `retentionMode: 'purge'` 才显示带天数的版本（`auto.explainPurge` / `auto.promptBodyPurge`）。测试同时断言：purge 文案必须含 `{days}`，hold 文案必须不含。
+
+### Added
+
+- **`autoArchive.retentionMode`：`hold`（默认）| `purge`**。`hold` 是 0.3.25 起的语义——归档条目**永不按定时销毁**，只能手动彻底删除，UI 显示"保留"而不是倒计时（因为宿主的归档语义是"隐藏但保留日志"，把整理动作变成 N 天后的数据丢失不是一个该默认给人的行为）。`purge` 是 0.3.24 的原始承诺：按 `trashRetentionDays` 清扫，倒计时恢复真实。两种模式都**不碰会话记忆**。
+- 测试 +6 例（113 in `api.test.mjs`）：陈旧缓存下连续归档、跳过可审计、令牌上限、ack 的 owner 门禁、`purge` 模式的真实倒计时与清扫、`dsh-app://app` 的双条件信任。
+
+### 已知限制（未变）
+
+- 实际销毁（含 `purge` 模式）仍是 `trashRetentionDays + ⌈n/20⌉×6h`（单轮 20 条、间隔 6h），文案写"约"。
+- 关闭自动开关只挡**新增**，已在册条目按既定策略走完。
+- **独立 `dsh web` 双 Host 并发仍未实测**（本机只有桌面端一个 Host）：`E_LOCK_BUSY`、双写 `auto-archive.json`、双 sweep 全部只能静态推断。
+- 桌面端跑在本机 `dshpurge` 改造后的**解包形态**（`app.asar` 不存在），"桌面端专属症状"因此不可归因；插件依赖面（`webServer` + 两个 ctx 事件 + DSH_HOME 布局）与该形态无关。
+
 ## [0.3.28] — 2026-11-21
 
 0.3.27 的发布物与其 CI 之间还有一处不一致：`test/api.test.mjs` 里的 foreign-writer 用例是时间竞争的，而 `npm` 的 tarball 带着它（`files` 含 `test/*.mjs`）。本版只修这一点，不改运行时行为。
