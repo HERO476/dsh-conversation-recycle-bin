@@ -2337,6 +2337,36 @@ test('state: adapter diagnostics are redacted before they cross HTTP', async () 
   }
 })
 
+test('preview: adapter diagnostics are redacted before they cross HTTP', async () => {
+  // `/preview` is a SUCCESS response too. When a memory store is missing, both
+  // `adapters[].reason` and `stores[].reason` carry the raw ENOENT message with
+  // an absolute `_index.json` path, and the Client renders `reason` verbatim.
+  // `/state` was fixed for this; `/preview` was missed in the same sweep.
+  const fixture = await makeFixture({
+    configOverrides: {
+      memory: {
+        enabled: true,
+        adapters: ['generic-json'],
+        generic: { indexFile: 'C:\\Users\\someone\\.dsh\\storages\\nodes.json', rootDir: 'C:\\Users\\someone\\.dsh\\storages' },
+      },
+    },
+  })
+  try {
+    const result = await call(fixture.api, '/preview', { body: { sessionIds: [S1], includeMemory: true, mode: 'soft' } })
+    assert.equal(result.status, 200)
+    const memory = result.body.preview.memory
+    const reasons = [...(memory.adapters ?? []), ...(memory.stores ?? [])]
+      .map((item) => String(item.reason ?? ''))
+      .filter((reason) => reason !== '')
+    assert.ok(reasons.some((reason) => reason.includes('nodes.json')), `expected an unavailable-store reason, got: ${reasons.join(' | ')}`)
+    for (const reason of reasons) {
+      assert.ok(!reason.includes('someone'), `adapter reason not redacted: ${reason}`)
+    }
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
 test('redact: a network URL survives, a host path still shortens', async () => {
   const { redactDetails } = await import('../lib/core/redact.js')
   // The drive-letter rule used to eat the `p:/` inside a scheme, so a

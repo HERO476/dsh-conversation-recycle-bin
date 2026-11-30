@@ -40,6 +40,7 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 | `AUDIT-2026-10-22-desktop-web-compat.md` | 2026-10-22 | 兼容性 | 归档 |
 | `AUDIT-2026-10-24-desktop-web-rc3.md` | 2026-10-24 | 桌面端 / 网页端 | 归档 |
 | `AUDIT-2026-10-29-desktop-web.md` | 2026-10-29 | 桌面端 / 网页端 | 归档 |
+| `AUDIT-2026-11-30-desktop-web.md` | 2026-11-30 | rc.5 桌面端 + 隔离 rc.5 网页端 | 复查 0.3.29 / 修复 0.3.30 |
 
 ## 2026-11-14 这一轮的口径
 
@@ -57,3 +58,14 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 
 以后再有新一轮审查，**新增一份 AUDIT 文件并在上表追加一行**，同时把其中可复跑的断言
 移进上述脚本——文件是记录，脚本才是防线。
+
+## 2026-11-30 这一轮的口径
+
+- 桌面端：官方 stable `@deepseek-ai/dsh-desktop 0.2.2-rc.5`（`dsh-desktop-runtime 0.2.2-rc.5`），
+  与官方 feed / npm `latest` 一致；本机为 `dsh-purge` 解包形态。
+- 网页端：本机没有独立的 rc.5 `dsh web`（`profiles/web` 为空，旧共享 store 是
+  `0.2.2-alpha.2`），因此用同一 rc.5 运行时在隔离 `DSH_HOME` 中启动网页 Host 取证。
+- 结果：核心删除/恢复/彻底删除链路通过；确证 `/preview` 记忆原因字段泄漏绝对路径，
+  以及 `verify-host-contract` 的 `--token` 与 `/dsh-memes-api` 两处假红。三处已在
+  `0.3.30` 修复并在 rc.5 网页 Host 复验（`--token` 7/7）。详见
+  `AUDIT-2026-11-30-desktop-web.md`。

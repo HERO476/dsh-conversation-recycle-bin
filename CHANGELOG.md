@@ -3,6 +3,21 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.30] — 2026-11-30
+
+针对 **`@deepseek-ai/dsh-desktop 0.2.2-rc.5`（内含 `dsh-desktop-runtime 0.2.2-rc.5`）+ 本机隔离的 rc.5 网页 Host** 复查之后的三处修复。基线：`npm test` 12 文件 / **285 例**、`npm run check` 9/9、`npm run check:host-api` 20/20。
+
+### Fixed
+
+- **`/preview` 的记忆诊断把绝对路径发给客户端（中，隐私）**：记忆 store 缺失/不可用时，`memory.adapters[].reason` 与 `memory.stores[].reason` 是原始 `ENOENT: … open 'D:\…\.dsh-memory\data\mdcg\_index.json'`；`/state` 已只给 `_index.json`，`/preview` 作为成功响应却漏过了脱敏器，而客户端会把 `reason` 直接渲染到对话框/设置页。现在整个 `preview.memory` 走 `redactDetails`，只保留文件名。
+- **`verify-host-contract --token` 把健康 Host 判成未验证（中，验收）**：Node 的 `fetch` 没有 cookie jar，跟随 token URL 的 303 后不会回送刚收到的 `set-cookie`，最终 `/` 必然 401 → `MOUNTED-BUT-UNVERIFIED`。现在 token 交换改成 `redirect: 'manual'`，先记 cookie，再请求 `/`。
+- **自检把第三方 `/dsh-memes-api` 当控制路由（中，验收）**：该前缀只有装了 `dsh-memes` 才有；干净的官方 Web 组合上必然 404，把“控制插件没装”误报成插件失败。现在改用 stock Web dist 必带的 `/favicon.svg` 作为控制资产。
+
+### Tests
+
+- 新增 `/preview` 记忆 reason 脱敏用例（`api.test.mjs` 113 → 114，总 284 → 285）。
+- 在真实 rc.5 网页 Host 上复验：`--token` 7/7 通过，`/favicon.svg` 200，`/preview` reason 只剩 `_index.json`。
+
 ## [0.3.29] — 2026-11-25
 
 对 **桌面端 `@deepseek-ai/dsh-desktop 0.2.2-rc.5`（内含 `dsh-desktop-runtime 0.2.2-rc.5`）+ 插件 `v0.3.28`** 做的三方评审（架构 / 安全 / 验收）落地。基线：`npm test` 12 文件 / **284 例**、`npm run check` 9/9、`npm run check:host-api` 20/20。

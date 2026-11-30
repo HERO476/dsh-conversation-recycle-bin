@@ -72,7 +72,7 @@ const RUNTIME_CHECKS = [
   'plugin prefix is mounted (own error envelope)',
   'GET /',
   'package name present in boot data',
-  'control route /dsh-memes-api answers',
+  'control asset /favicon.svg answers',
   'GET /conversation-recycle-bin/api/state',
   'state payload carries the plugin contract (version + limits)',
   'projection checkpoints are a format this build reads',
@@ -212,9 +212,23 @@ async function main() {
     return 2
   }
   // 1. The page hands out the session cookie (and embeds the boot graph).
+  //    `redirect: 'manual'` is required: Node's fetch does not keep a cookie
+  //    jar, so a followed 303 sends the final `/` request WITHOUT the
+  //    `set-cookie` it just received and reports 401 for a healthy Host.
   const pageUrl = `${base}/${token === '' ? '' : `?token=${encodeURIComponent(token)}`}`
-  const page = await fetch(pageUrl, { redirect: 'follow', headers: cookieHeader() === '' ? {} : { cookie: cookieHeader() } })
+  let page = await fetch(pageUrl, {
+    redirect: 'manual',
+    headers: cookieHeader() === '' ? {} : { cookie: cookieHeader() },
+  })
   rememberCookies(page)
+  if (page.status >= 300 && page.status < 400) {
+    await page.body?.cancel()
+    page = await fetch(`${base}/`, {
+      redirect: 'follow',
+      headers: cookieHeader() === '' ? {} : { cookie: cookieHeader() },
+    })
+    rememberCookies(page)
+  }
   const html = await page.text()
   // A 401 is a probe problem, not an unmounted plugin: without a session token
   // every route refuses, and reporting that as "not mounted" would waste the
@@ -264,11 +278,14 @@ async function main() {
   const rowPresent = html.includes('dsh-conversation-recycle-bin')
   record('package name present in boot data', rowPresent, rowPresent ? 'found' : 'string absent from HTML')
 
-  // 3. A control prefix route proves the prefix mechanism itself works.
-  const control = await fetch(`${base}/dsh-memes-api`, {
+  // 3. A control path from the stock Web dist proves the HTTP surface answers
+  //    non-plugin routes. Do NOT use another plugin's prefix (`/dsh-memes-api`):
+  //    on a stock Host that prefix is absent, so 404 said nothing about this
+  //    plugin while turning every clean `dsh web` into a false red.
+  const control = await fetch(`${base}/favicon.svg`, {
     headers: cookieHeader() === '' ? {} : { cookie: cookieHeader() },
   })
-  record('control route /dsh-memes-api answers', control.status !== 404, `status ${control.status}`)
+  record('control asset /favicon.svg answers', control.status === 200, `status ${control.status}`)
 
   // 4. The plugin's own API must answer JSON, not the SPA 404 fallback.
   const state = await fetch(`${base}/conversation-recycle-bin/api/state`, {
