@@ -3,6 +3,21 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.31] — 2026-12-02
+
+针对 **`@deepseek-ai/dsh-desktop 0.2.2-rc.5` + 隔离 rc.5 网页 Host + 最新预发布 `0.2.3-alpha.3`** 的复查修复。基线：`npm test` 12 文件 / **289 例**、`npm run check` 30 文件语法 + manifest 9/9、`npm run check:host-api` **21/21**（rc.5 / alpha.3）。
+
+### Fixed
+
+- **0.2.3-alpha.2/3 上除 `/state` 外全部 401（高，阻断）**：Host 的 connection 层移除了 `requestRejection`，改用 `admit()` 返回 `{ peer } | { rejection }`（官方升级指南 `connection-page-peer`）。插件的准入探测只认旧方法，于是把“有连接层”误判成“没有”，默认 `requireConnection` 直接拒绝所有会话列表/预览/删除/回收站请求。现在 `connectionFencePresent()` 同时接受 `requestRejection` 与 `admit`；alpha 的 WebServer 会在调用 handler 前完成准入并把 Peer 作为第三参数传入，插件优先使用该 Peer（在插件自己的 Context 里再调 `admit()` 会抛 `cannot get property "connection.authentication" without inject`），仅在拿不到 Peer 时回退到 `admit()`，拒绝状态映射 401/403/其他，无法识别的准入结果一律 503（fail-closed）。rc.5 路径保持不变。
+- **`verify-host-api` 在 alpha 上假红（中，验收）**：WebServer 的 handler 增加了可选第三个 `peer` 参数，旧正则只认 `(req, res)`，健康 Host 被判成契约漂移。正则改为接受 `(req, res, peer?)`；同时新增断言：connection 包仍暴露 `requestRejection` 或 `admit`。
+
+### Tests
+
+- 新增 4 例（`api.test.mjs` 114 → 118，总 285 → 289）：仅 `admit` 的 Host 放行 `/state` 与 `/sessions`；`admit` 的 401/403/503/空对象/null 映射；`admit` 抛错 fail-closed 503；Host 已传入 Peer 时不再调用 `admit()`。
+- 在真实 `0.2.3-alpha.3` 网页 Host 上复验：`check:host-api` 21/21；`/state` 200 且 `connectionFence=true`；`/sessions` 200；`preview → 软删除 → 回收站 → 恢复` 全通过，审计记录 `delete:success:web-ui` / `restore:success:web-ui`。
+- rc.5 隔离网页 Host 回归同一生命周期通过，`verify-host-contract` 7/7。
+
 ## [0.3.30] — 2026-11-30
 
 针对 **`@deepseek-ai/dsh-desktop 0.2.2-rc.5`（内含 `dsh-desktop-runtime 0.2.2-rc.5`）+ 本机隔离的 rc.5 网页 Host** 复查之后的三处修复。基线：`npm test` 12 文件 / **285 例**、`npm run check` 9/9、`npm run check:host-api` 20/20。

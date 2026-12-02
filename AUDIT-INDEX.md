@@ -41,6 +41,7 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 | `AUDIT-2026-10-24-desktop-web-rc3.md` | 2026-10-24 | 桌面端 / 网页端 | 归档 |
 | `AUDIT-2026-10-29-desktop-web.md` | 2026-10-29 | 桌面端 / 网页端 | 归档 |
 | `AUDIT-2026-11-30-desktop-web.md` | 2026-11-30 | rc.5 桌面端 + 隔离 rc.5 网页端 | 复查 0.3.29 / 修复 0.3.30 |
+| `AUDIT-2026-12-02-desktop-web.md` | 2026-12-02 | rc.5 桌面端 / rc.5 网页端 / 0.2.3-alpha.3 网页端 / alpha.2 桌面壳静态比对 | 发现并修复 B1/B2（0.3.31） |
 
 ## 2026-11-14 这一轮的口径
 
@@ -69,3 +70,14 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
   以及 `verify-host-contract` 的 `--token` 与 `/dsh-memes-api` 两处假红。三处已在
   `0.3.30` 修复并在 rc.5 网页 Host 复验（`--token` 7/7）。详见
   `AUDIT-2026-11-30-desktop-web.md`。
+
+## 2026-12-02 这一轮的口径
+
+- 基线重新确认：官方 stable feed 与 npm `latest` 仍是 `0.2.2-rc.5`；本机官方桌面端就是
+  `0.2.2-rc.5`。npm `alpha` 为 `0.2.3-alpha.3`，本机第三方桌面壳 “DeepSeek Harness
+  Uncensored” 的上游是 `0.2.3-alpha.2`（独立 home `~/.dsh-uncensored`，未装本插件）。
+- 结果：rc.5 桌面端/网页端无新缺陷（285/285、host-api 20/20、运行态 7/7、全生命周期通过）。
+  `0.2.3-alpha.3` 上 `connection.requestRejection` 已被 Host 移除，插件的准入探测把
+  “有连接层”误判为“无连接层”，除 `/state` 外全部 401（B1，阻断）；alpha.2 桌面壳同一断点。
+- 自检工具 `verify-host-api` 不认 handler 的可选 `peer` 参数，在 alpha.3 上假红（B2）。
+- 已在 `0.3.31` 修复 B1/B2 并补 3 例回归测试；复验见 `AUDIT-2026-12-02-desktop-web.md` 第 8 节。

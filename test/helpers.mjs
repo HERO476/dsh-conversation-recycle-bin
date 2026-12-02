@@ -205,7 +205,7 @@ export function makeHttpPair({ method = 'POST', path = '/', headers = {}, body =
 /** Wait for the route's async work to settle (the handler is fire-and-forget). */
 export async function callRoute(handler, options) {
   const pair = makeHttpPair(options)
-  handler(pair.request, pair.response)
+  handler(pair.request, pair.response, options.peer)
   await pair.done
   const parsed = (() => {
     try {

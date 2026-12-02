@@ -64,7 +64,8 @@ const DECLARED_ASSERTIONS = [
   'host package.json is readable',
   'plugin engines.dsh admits the installed host',
   'webServer still supports kind "prefix"',
-  'webServer handler keeps the (req, res) signature',
+  'webServer handler keeps the (req, res, peer?) signature',
+  'connection still exposes requestRejection or admit',
   'client module system keeps __ModuleLoader__.load',
   'client resource stays <id>/client.js',
   'slot sidebar.workspaces.session.menu.item is still contributed',
@@ -430,7 +431,27 @@ async function main() {
       record('host exposes dsh-host-webserver', false, 'package missing')
     } else {
       record('webServer still supports kind "prefix"', /'exact'\s*\|\s*'prefix'|"exact"\s*\|\s*"prefix"|kind===\"prefix\"|kind:'prefix'/.test(webServer))
-      record('webServer handler keeps the (req, res) signature', /handler:\s*\(req,\s*res\)|handler\(req,\s*res\)/.test(webServer))
+      // 0.2.3-alpha.2 passes the admitted Peer as an optional third argument
+      // (`handler(req, res, peer?)`), so accepting only the two-argument form
+      // turned a healthy alpha Host into a false red.
+      record(
+        'webServer handler keeps the (req, res, peer?) signature',
+        /handler:\s*(?:async\s+)?\(\s*req\b[^)]*\bres\b[^)]*\)|handler\(\s*req\b[^)]*\bres\b[^)]*\)/.test(webServer),
+      )
+    }
+
+    // 2b. The plugin's admission probe reads `requestRejection` through
+    //     0.2.2-rc.5 and `admit` on 0.2.3-alpha.2+. Either one keeps the route
+    //     gated; neither means `requireConnection` must refuse every mutation.
+    const connection = await host.readFirst([
+      `${hostPkg(host, 'dsh-client-connection')}/src/rpc-host.ts`,
+      `${hostPkg(host, 'dsh-client-connection')}/lib/types/rpc-host.d.ts`,
+      `${hostPkg(host, 'dsh-client-connection')}/lib/index.js`,
+    ])
+    if (connection === null) {
+      record('connection still exposes requestRejection or admit', false, 'package missing')
+    } else {
+      record('connection still exposes requestRejection or admit', /\brequestRejection\b|\badmit\b/.test(connection))
     }
 
     // 3. The client-module contract: `load({id, factory})` plus the

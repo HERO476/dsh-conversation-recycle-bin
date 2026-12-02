@@ -23,7 +23,7 @@
 | 会话详情页入口 | `conversation.session.header.actions`（list / session）：标准 props 直接含 `sessionId` | 头部新增一个删除图标按钮 |
 | 对话框落点 | 菜单项随下拉菜单卸载；对话框必须挂在根级 overlay | `shell.overlay` 里的 `DialogHost`，菜单项只写模块级 dialog store |
 | Client→Host | 生成式 `ctx.remote.*` 在构建期固定，纯 JS 插件无法新增命名空间；Client `ctx.connection` 没有 `fetch`；推荐 Host `ctx.webServer.register({kind:'prefix', path, handler})` + 同源 `fetch(document.baseURI)` | 自定义路由 `/conversation-recycle-bin/api/*` |
-| 路由鉴权 | Web server 本身不鉴权；官方插件用 `ctx.connection.requestRejection(req)` 兜底。本插件另加：同源校验、loopback 默认、私有无头 header、JSON content-type、体积上限 | 见 `lib/host/api.js#requestOriginVerdict` |
+| 路由鉴权 | Web server 本身不鉴权；官方插件用 connection 层兜底（rc.5 `requestRejection`，0.2.3+ 使用 Host 已准入的 Peer，回退 `admit`）。本插件另加：同源校验、loopback 默认、私有无头 header、JSON content-type、体积上限 | 见 `lib/host/api.js#requestOriginVerdict` |
 | 桌面/网页传输差异 | 桌面端页面源是特权 scheme `dsh-app://app`（安装包 `out/lib/main.js` 注册），Renderer 对 Host 的请求经外壳 `forwardWebRequest` 转发：**删掉 `origin`/`sec-fetch-site`/`host` 头**并附上 Host 签发的 cookie；网页端是同源 fetch，三个头都在 | Client 一律用 `document.baseURI` 相对路径：桌面走 `dsh-app://app/...` 由外壳转发，网页走同源直连；Origin 完整性校验（主机名+端口）实际约束的是网页路径，桌路径由外壳自己的 `origin === "dsh-app://app"` 闸门 + cookie 保证 |
 | Agent 工具 | 用户授权类操作应保持 user-only（skill `user-actions`） | **不注册任何 agent tool**，模型无法执行或授权删除 |
 
@@ -97,7 +97,7 @@ memory  →  messages  →  session/catalog
 
 1. `POST /preview`：校验 session 存在、工作区归属、是否受保护/子代理/超出允许根；hard 模式下活跃会话不再拒绝，而是给出「会先停止该会话」的 warning（`stopLiveSessions:false` 时仍拒绝）。随后统计日志条数与记忆数，签发**单次使用**确认 token（绑定排序后的 sessionIds + includeMemory + mode，TTL 默认 120s）。
 2. `POST /delete`：
-   - 传输层依次过三道闸：本路由自身的 loopback/Origin（比较完整 authority：主机名**和**有效端口，桌面 `dsh-app://app` 外壳源按 DSH 自己的口径豁免）/私有 header 校验 → DSH `connection.requestRejection`（401/403 短路）→ `ctx.waterfall('connection/request', ...)`（桌面更新任务借此在安装更新时返回 503 并排空在途请求，删除事务不会被杀在半路）；
+   - 传输层依次过三道闸：本路由自身的 loopback/Origin（比较完整 authority：主机名**和**有效端口，桌面 `dsh-app://app` 外壳源按 DSH 自己的口径豁免）/私有 header 校验 → DSH connection 准入（rc.5 `requestRejection`；0.2.3+ Host 已准入的 Peer，回退 `admit`；401/403 短路）→ `ctx.waterfall('connection/request', ...)`（桌面更新任务借此在安装更新时返回 503 并排空在途请求，删除事务不会被杀在半路）；
    - token（彻底删除无需短语；批量软删除校验数量）、**有效批量上限** `min(maxBatchSessions, 本分钟剩余额度)`、限流（默认 20 次/分钟，滑动窗口）全部通过后才执行；token 只在**整批零失败**时作废，部分或全部失败都保留（重放只能重跑同一计划），避免用户为同一批失败项重新预览；
    - 先对**全部**会话做策略预检，任一被拒绝则整批不执行（不会半成功）；
    - 逐会话执行 `quiesce(live) → memory → messages → session/catalog` 事务；
@@ -114,7 +114,7 @@ memory  →  messages  →  session/catalog
 |---|---|
 | 误删 | 默认软删除；记忆复选框默认关；回收站；彻底删除一键但仍写回收站可恢复；批量软删除需输入数量 |
 | 批量误操作 | `maxBatchSessions`（实际上限还会被本分钟剩余额度收紧，避免"合法批量必然 429"）；批量需输入数量；每个会话独立事务 |
-| 暴力/脚本调用 | 同源校验（完整 authority：主机名+有效端口）+ `x-conversation-recycle-bin: 1` 私有 header + DSH `connection` 层（`requestRejection` + `connection/request` 瀑布流）+ 限流；默认仅接受 loopback 绑定；反代部署用 `allowedHosts` 精确放行（不要为此整体打开 `allowNonLoopback`） |
+| 暴力/脚本调用 | 同源校验（完整 authority：主机名+有效端口）+ `x-conversation-recycle-bin: 1` 私有 header + DSH `connection` 层（rc.5 `requestRejection`；0.2.3+ 已准入 Peer/`admit` + `connection/request` 瀑布流）+ 限流；默认仅接受 loopback 绑定；反代部署用 `allowedHosts` 精确放行（不要为此整体打开 `allowNonLoopback`） |
 | 两个 Host 并发写同一回收站 | mutation 串行 + `<dataDir>/mutation.lock` 跨进程文件锁，抢不到锁返回 `E_LOCK_BUSY`（而非写坏 manifest） |
 | 越权/越界 | 不在工作区登记的会话默认拒绝；可配置允许根目录白名单；受保护 id 列表；子代理会话默认拒绝 |
 | 活跃会话被写坏 | hard 模式对 live 会话先走 `quiesce`：取消当前轮次 → `archiveSession({stopActivity:true})` → 在 `liveDrainMs` 内等待 `running=false`，之后才移动日志；仍停不下来则整笔回滚并报 `E_POLICY_LIVE`。`stopLiveSessions:false` 可恢复为直接拒绝 |
@@ -122,7 +122,7 @@ memory  →  messages  →  session/catalog
 | 失败半删 | 每会话事务 + 逆序回滚；回滚失败进入错误详情和审计 |
 | 不可追溯 | `<DSH_HOME>/delete-conversation/audit.jsonl` 追加成功/失败/回滚/拒绝/恢复/清理记录；设置页可查看 |
 | 外部记忆存储损坏 | 灵枢适配器持有其 `_index.json.lock`，先写 restore bundle 再原子改写索引；任何一步失败先还原正文与索引；详情见 §5.3 |
-| 组合里没有 `connection` 服务 | 默认 **`requireConnection: true`**：探测不到 `connection.requestRejection` 时所有路由返回 401 `E_UNAUTHORIZED`，因为本路由自己的 loopback/Origin 栅栏**分不清本机上的两个进程**（任何本机进程都能伪造 `Host: 127.0.0.1` 与私有 header）。确实要跑无 `connection` 的裁剪组合时才设 `requireConnection: false`，并自行承担"本机任意进程可调用删除接口"的风险 |
+| 组合里没有 `connection` 服务 | 默认 **`requireConnection: true`**：探测不到 connection 准入（`requestRejection` 或 `admit`）时所有路由返回 401 `E_UNAUTHORIZED`，因为本路由自己的 loopback/Origin 栅栏**分不清本机上的两个进程**（任何本机进程都能伪造 `Host: 127.0.0.1` 与私有 header）。确实要跑无 `connection` 的裁剪组合时才设 `requireConnection: false`，并自行承担"本机任意进程可调用删除接口"的风险 |
 
 反代部署（`dsh web --public-url https://host/ui/`）时，代理会把外部主机名放进 `Host`，插件的回环校验会以 `E_FORBIDDEN_HOST` 拒绝。用 `allowedHosts` 精确放行，而不是把 `allowNonLoopback` 整体打开：
 
@@ -165,7 +165,7 @@ memory  →  messages  →  session/catalog
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `true` | 总开关。`false` 时不注册保留期定时器，且所有**写**操作返回 `E_DISABLED`；读接口仍可用，便于查看并手动清理残留条目。 |
-| `requireConnection` | `true` | 必须拿到宿主的 `connection.requestRejection` 才接受路由，否则一律 401 `E_UNAUTHORIZED`。见 §4.2 最后一行。 |
+| `requireConnection` | `true` | 必须拿到宿主的 connection 准入（rc.5 `requestRejection`；0.2.3+ Host 已准入的 Peer 或 `admit`）才接受路由，否则一律 401 `E_UNAUTHORIZED`。见 §4.2 最后一行。 |
 | `requireSameOrigin` | `true` | 校验 `Origin`/`Sec-Fetch-Site`。 |
 | `allowNonLoopback` | `false` | 跳过 Host 回环校验。**打开它会让 `allowedHosts` 失效**，只在完全信任本机所有进程时使用。 |
 | `requireOwnerPeer` | `false` | 仅宿主所有者可执行破坏性路由。需要对外暴露（代理/隧道）时打开；开启后非 owner 与「取不到 principal」都会被拒绝（fail-closed）。 |

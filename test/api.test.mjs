@@ -170,13 +170,14 @@ async function makeFixture({
   return { home, api, config, paths, services, workspaceRegistry, seeded, memoryRoot, logs, logLines, items }
 }
 
-function call(api, path, { method = 'POST', body = null, headers = {}, abortBody = false } = {}) {
+function call(api, path, { method = 'POST', body = null, headers = {}, abortBody = false, peer = undefined } = {}) {
   return callRoute(api.handler, {
     method,
     path: `${ROUTE_PREFIX}${path}`,
     headers: { ...HEADERS, ...headers },
     body,
     abortBody,
+    peer,
   })
 }
 
@@ -970,6 +971,87 @@ test('connection: requestRejection short-circuits 401 and 403 before the route r
     } finally {
       await fixture.home.cleanup()
     }
+  }
+})
+
+test('connection: an admit-only Host (0.2.3-alpha) admits requests instead of 401', async () => {
+  // 0.2.3-alpha.2 removed `requestRejection`; `admit()` returns
+  // `{ peer } | { rejection }`. Probing only the removed method made every
+  // route except `/state` answer 401 "no connection layer" on a Host that has
+  // one and already authenticated the request.
+  const fixture = await makeFixture({
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  })
+  try {
+    const state = await call(fixture.api, '/state', { method: 'GET' })
+    assert.equal(state.status, 200)
+    const sessions = await call(fixture.api, '/sessions', { method: 'GET' })
+    assert.equal(sessions.status, 200)
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('connection: an admit-only Host maps rejection statuses and fails closed on unusable admissions', async () => {
+  for (const [admission, status, code] of [
+    [{ rejection: 401 }, 401, 'E_UNAUTHORIZED'],
+    [{ rejection: 403 }, 403, 'E_FORBIDDEN_ORIGIN'],
+    [{ rejection: 503 }, 503, 'E_INTERNAL'],
+    [{}, 503, 'E_INTERNAL'],
+    [null, 503, 'E_INTERNAL'],
+  ]) {
+    const fixture = await makeFixture({ connection: { admit: () => admission } })
+    try {
+      const result = await call(fixture.api, '/state', { method: 'GET' })
+      assert.equal(result.status, status)
+      assert.equal(result.body.error.code, code)
+    } finally {
+      await fixture.home.cleanup()
+    }
+  }
+})
+
+test('connection: the Peer the Host already admitted is used without calling admit()', async () => {
+  // 0.2.3-alpha.2+ admits the route before the handler and passes the Peer as
+  // the third argument. Calling `admit()` again from the plugin's own Context
+  // throws "cannot get property connection.authentication without inject", so
+  // the Peer must win.
+  let admitCalls = 0
+  const fixture = await makeFixture({
+    connection: {
+      admit() {
+        admitCalls += 1
+        throw new Error('admit() must not be called when the Host passed a Peer')
+      },
+    },
+  })
+  try {
+    const sessions = await call(fixture.api, '/sessions', {
+      method: 'GET',
+      peer: { principal: { kind: 'owner' } },
+    })
+    assert.equal(sessions.status, 200)
+    assert.equal(admitCalls, 0)
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('connection: an admit-only Host that throws fails closed with 503', async () => {
+  const fixture = await makeFixture({
+    connection: {
+      admit() {
+        throw new Error('admission unavailable')
+      },
+    },
+  })
+  try {
+    const result = await call(fixture.api, '/state', { method: 'GET' })
+    assert.equal(result.status, 503)
+    assert.equal(result.body.error.code, 'E_INTERNAL')
+    assert.equal(fixture.logs.some((line) => line.includes('connection check failed')), true)
+  } finally {
+    await fixture.home.cleanup()
   }
 })
 
