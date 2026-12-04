@@ -3,6 +3,7 @@ import test from 'node:test'
 import { DEFAULTS, normalizeConfig, resolveJsonPointer } from '../lib/core/config.js'
 import { DeleteError } from '../lib/core/errors.js'
 import { evaluateSessionPolicy, isPathInside } from '../lib/core/policy.js'
+import { shortPath } from '../lib/core/redact.js'
 import { createSlidingWindowLimiter } from '../lib/core/rate-limit.js'
 import { runSteps } from '../lib/core/transaction.js'
 
@@ -257,4 +258,30 @@ test('normalizeConfig: a rounded integer and a replaced adapter list are both re
   const replaced = normalizeConfig({ memory: { adapters: 'lingshu' } })
   assert.deepEqual(replaced.value.memory.adapters, DEFAULTS.memory.adapters)
   assert.ok(replaced.warnings.some((line) => line.includes('memory.adapters')))
+})
+
+test('normalizeConfig: purge is downgraded to hold when the owner gate is on', () => {
+  // The automatic archive path carries no principal, so `purge` would let a
+  // non-owner peer's archive become a permanent delete the owner gate never saw.
+  const combined = normalizeConfig({ requireOwnerPeer: true, autoArchive: { retentionMode: 'purge' } })
+  assert.equal(combined.value.autoArchive.retentionMode, 'hold')
+  assert.ok(combined.warnings.some((line) => line.includes('requireOwnerPeer') && line.includes('hold')))
+
+  // Without the owner gate the operator's choice stands, and `hold` stays `hold`.
+  const alone = normalizeConfig({ autoArchive: { retentionMode: 'purge' } })
+  assert.equal(alone.value.autoArchive.retentionMode, 'purge')
+  assert.equal(normalizeConfig({ requireOwnerPeer: true }).value.autoArchive.retentionMode, 'hold')
+})
+
+test('shortPath: a path that ends at a home directory hides the account name', () => {
+  // The last segment is what makes `cwd` usable as a subtitle, so it cannot be
+  // dropped wholesale — but when the path ENDS at home, that segment IS the
+  // account name.
+  assert.equal(shortPath('C:\\Users\\34332'), '<path>')
+  assert.equal(shortPath('C:\\Users\\34332\\AI\\proj'), 'proj')
+  assert.equal(shortPath('/home/alice'), '<path>')
+  assert.equal(shortPath('/home/alice/work'), 'work')
+  assert.equal(shortPath('/Users/bob'), '<path>')
+  assert.equal(shortPath('/root'), '<path>')
+  assert.equal(shortPath('D:\\a\\b\\session.jsonl'), 'session.jsonl')
 })

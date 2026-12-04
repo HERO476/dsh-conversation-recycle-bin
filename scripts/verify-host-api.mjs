@@ -51,6 +51,68 @@ const hostArg = args.find((value) => value.startsWith('--host='))?.slice('--host
   ?? ''
 
 /**
+ * Every `handler(...)` parameter list in a Host source file.
+ *
+ * The previous assertion was `/handler\s*\(req[^)]*res[^)]*\)/`, which matched
+ * `handler(req, res)`, `handler(req, res, peer)` AND `handler(req, res, extra1,
+ * extra2)` — it proved that the two names appeared in that order, not that the
+ * shape the plugin depends on survived. A reviewer test can only be trusted if a
+ * wrong shape fails, so the check now parses the list and counts.
+ * @param {string} source
+ * @returns {string[][]} one entry per parameter list, split on commas
+ */
+function handlerParameterLists(source) {
+  const lists = []
+  const pattern = /handler\s*[:(]\s*(?:async\s+)?(?:function\s*)?\(([^)]*)\)/gu
+  let match
+  while ((match = pattern.exec(source)) !== null) {
+    lists.push(match[1].split(',').map((part) => part.trim()).filter((part) => part !== ''))
+  }
+  return lists
+}
+
+/**
+ * Is this parameter list the `(req, res, peer?)` contract?
+ *
+ * Names may differ (`request`/`response`), because a rename is not drift; the
+ * ARITY and the optional third argument are. Four or more parameters is drift:
+ * the plugin reads the third one as the admitted Peer.
+ * @param {string[]} params
+ * @returns {boolean}
+ */
+function isHandlerSignature(params) {
+  if (!Array.isArray(params)) return false
+  if (params.length !== 2 && params.length !== 3) return false
+  const [first, second] = params
+  if (!/^(?:req|request)\b/iu.test(first)) return false
+  if (!/^(?:res|response)\b/iu.test(second)) return false
+  if (params.length === 3 && !/peer/iu.test(params[2])) return false
+  return true
+}
+
+/**
+ * Prove the parser above can fail.
+ *
+ * A reviewer that cannot be made to go red is decoration. These samples are the
+ * three shapes a Host upgrade can produce; the fourth must be refused.
+ * @returns {string | null} a description of the failing sample, or `null`
+ */
+function handlerSignatureSelfTest() {
+  const samples = [
+    ['req, res', true],
+    ['req, res, peer', true],
+    ['request, response, peer', true],
+    ['req, res, peer, context', false],
+    ['peer, req, res', false],
+  ]
+  for (const [text, expected] of samples) {
+    const actual = isHandlerSignature(text.split(',').map((part) => part.trim()))
+    if (actual !== expected) return `self-test: (${text}) answered ${actual}, expected ${expected}`
+  }
+  return null
+}
+
+/**
  * The assertion names this probe must run, whether or not a Host is installed.
  *
  * The snapshot check used to live after the "no Host" early return, so the one
@@ -434,9 +496,16 @@ async function main() {
       // 0.2.3-alpha.2 passes the admitted Peer as an optional third argument
       // (`handler(req, res, peer?)`), so accepting only the two-argument form
       // turned a healthy alpha Host into a false red.
+      const handlerLists = handlerParameterLists(webServer)
+      const accepted = handlerLists.filter(isHandlerSignature)
+      const widened = handlerLists.filter((params) => params.length >= 4)
+      const selfTest = handlerSignatureSelfTest()
       record(
         'webServer handler keeps the (req, res, peer?) signature',
-        /handler:\s*(?:async\s+)?\(\s*req\b[^)]*\bres\b[^)]*\)|handler\(\s*req\b[^)]*\bres\b[^)]*\)/.test(webServer),
+        selfTest === null && accepted.length > 0 && widened.length === 0,
+        selfTest ?? (handlerLists.length === 0
+          ? 'no handler(...) parameter list found'
+          : handlerLists.map((params) => `(${params.join(', ')})`).join(' | ')),
       )
     }
 
@@ -451,7 +520,13 @@ async function main() {
     if (connection === null) {
       record('connection still exposes requestRejection or admit', false, 'package missing')
     } else {
-      record('connection still exposes requestRejection or admit', /\brequestRejection\b|\badmit\b/.test(connection))
+      // `\badmit\b` used to match the word inside prose and comments ("admit the
+      // route before invoking the handler"), so a Host that removed the method
+      // still passed. Require a member call or a declaration site instead.
+      record(
+        'connection still exposes requestRejection or admit',
+        /requestRejection\s*[:(]|\.admit\s*\(|admit\s*[:(]\s*(?:async\s+)?\(/u.test(connection),
+      )
     }
 
     // 3. The client-module contract: `load({id, factory})` plus the

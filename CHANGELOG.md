@@ -3,6 +3,36 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.32] — 2026-12-04
+
+对 v0.3.29 / v0.3.30 / v0.3.31 三个版本做桌面端 + 网页端复查后的落地。基线：`npm test` 12 文件 / **294 例**（+5）、`npm run check` 30 文件语法 + manifest 9/9、`npm run check:host-api` **21/21**（rc.5）。
+
+### Fixed
+
+- **第三参「非 undefined 即放行」（中高，准入 fail-open，双载体）**：`connectionRejection` 只判 `hostPeer !== undefined`，于是 `null` / `0` / `''` / `false` / `{}` / `{ rejection }` 全被当成「宿主已准入」，直接跳过 connection 闸门；同文件 `ownerPeerVerdict` 对同样输入却是 fail-closed，两道门对同一输入结论相反。现在 `admittedPeer()` 要求「非 null、是对象、不是 `{ rejection }` 分支、且含 `principal` 或 `peer` 字段」；其余一律回退到 `requestRejection` / `admit()` / 503。rc.5（只传两个实参）行为不变。
+- **`/trash/confirm` 的注释在撒谎（中，双载体）**：注释自 0.3.27 起写着「先读条目，未知 trashId 直接拒绝」，实现只校验「非空字符串」，任何字符串都能换到令牌。现在先做形状校验（`isTrashId` → 400），再做存在性校验：既无可读 manifest 又不是已知残骸目录 → 404；残骸目录（manifest 不可读）只允许 `discard`（它是唯一的回收路径），`purge` 返回 409。
+- **令牌上限只淘汰、不防挤占（中低，双载体）**：触顶时淘汰「最早过期」的令牌，等于让任意客户端的刷取静默作废真实用户手里的令牌，下一次彻底删除报 `E_CONFIRM_INVALID`（「未知或已使用」，而它两者都不是）。现在同一 `(trashId, action)` 复用未过期令牌，触顶时**拒绝签发**（429 `E_RATE_LIMITED`）而不是淘汰。
+- **桌面端审计归属的判据（文档级，双载体）**：`PROCESS_AUDIT_SOURCE` 本身正确（桌面 Host 子进程是 Electron 二进制以 `ELECTRON_RUN_AS_NODE=1` 运行，`process.versions.electron` 有值 → `desktop-ui`），错的是 README 仍写「按请求区分、客户端发 header」。已改为一律进程判定，并写明 header 只在 `/archive-auto/ack` 里作 `claimedSource` 附注、以及「浏览器标签页打桌面 Host 也记 desktop-ui」这条已知边界。
+- **`retentionMode: 'purge'` 会被 owner 门漏判（中，双载体）**：自动归档路径 `runAutoArchive(sessionId, attempt)` 不带 principal，`requireOwnerPeer: true` 时非 owner peer 归档的会话仍会在 N 天后被清扫永久删除，而 sweep 的审计把它记成 `actor: 'local-user'`。现在 `normalizeConfig` 在 `requireOwnerPeer` 与 `purge` 同时开启时强制降级为 `hold` 并给出 warning；清扫的审计 actor 改为 `system:retention`。
+- **`dsh-app://app` 信任绑的是配置而不是闸门（低）**：`trustAppShell: config.requireConnection !== false` 读的是意图，不是实测的 connection 服务存在性。改为 `connectionFencePresent()`。
+- **每次归档都全量失效缓存（低，性能）**：`gateway.invalidate()` 连 list 一起清，随后 `inspect()` 必须重建（`registry.list()` + 每会话一次 projection 读），而这段在跨进程 mutation 锁内。新增 `invalidateState()` 只丢 registry 快照；`inspect()` 的 `archived` 在 registry 可读时以它为准（`readWorkspaceState()` 新增 `known` 标志），不再被最多 1.5s 前的 list 快照以「OR」方式反超。
+- **`globalThis` 槽位在同进程多 app 下夺权（低）**：路由与归档订阅的槽位改为按 `ctx.root` 分行（Cordis 每次 `apply` 给的是新的子 Context，按 ctx 本身分键会把一次 re-apply 认成两个 app），无 `root` 的环境回退到原来的进程级单行。
+- **脱敏残余：以 home 结尾的路径吐出账户名（低）**：`shortPath('C:\Users\34332')` 曾返回 `34332`。现在这类路径返回 `<path>`；更深一层的项目路径仍保留末段（`cwd` 作副标题要用）。
+- **中文文案漏出 Markdown 星号（低）**：`auto.explain` 的 `并**一直保留**` 在纯文本节点里原样显示。
+- **`verify-host-api` 的门禁是子串匹配（中，验收工具）**：`/handler\(req[^)]*res[^)]*\)/` 对 `handler(req, res, peer, extraArg)` 同样 PASS，参数改名却 FAIL —— 0.3.31 的 alpha 兼容因此没有任何门禁保护。现在解析每个 `handler(...)` 的参数表并按「2 参或 3 参且第三参是 peer」判定，≥4 参直接 FAIL，并内建三段合成样本自测证明它**能**红；`connection` 断言也从「出现过 admit 这个词」改为「有成员调用或声明点」。
+- **schema / README 与实现不符（低）**：`requireOwnerPeer` 的描述只列 4 条破坏性路由（实现是 5 条，含 `/archive-auto/ack`），也没有说明默认 `false`、以及 `purge` 组合会被降级；README 的用例数停在 284、`audit.source` 与 `hold` 的表述过时。
+
+### Tests
+
+- 新增 5 例（289 → 294）：`connection: a third argument that is not a Peer is not an admission`（6 组非法形状参数化）、`trash: a confirmation is refused up front for an entry that does not exist`（404 + 残骸目录 purge 409 / discard 200）、`boot: two app instances keep their own route slot`、`normalizeConfig: purge is downgraded to hold when the owner gate is on`、`shortPath: a path that ends at a home directory hides the account name`。
+- 改写 3 例到新语义：`permanent-deletion tokens stay bounded and are never evicted`（同一 `(trashId, action)` 复用、触顶 429、首令牌不被淘汰）、`a malformed id is a 400 before any path is built`（confirm 自身 400，不再先发令牌）、`errors: …` （`E_TRASH_NOT_FOUND` 在 confirm 阶段）。
+
+### Not verified in this release
+
+- **`0.2.3-alpha.3` 上的一切仍未实测**（本机只有 rc.5）。0.3.31 与 0.3.32 的 alpha 收益依赖「WebServer 在调用 handler 前完成准入并传含 `principal` 的 Peer」这一前提；`verify-host-api` 现在能发现形参漂移，但仍不能证明运行时行为。
+- 桌面端真机 E2E、双 Host 共享 `DSH_HOME` 的并发（`E_LOCK_BUSY` / 双写 `auto-archive.json` / 审计交错 append）仍是静态推断。
+- 归档路径的缓存收益未量化（没有构造大 N 的计时用例），只保证 `invalidateState()` 不再连带丢弃 list。
+
 ## [0.3.31] — 2026-12-02
 
 针对 **`@deepseek-ai/dsh-desktop 0.2.2-rc.5` + 隔离 rc.5 网页 Host + 最新预发布 `0.2.3-alpha.3`** 的复查修复。基线：`npm test` 12 文件 / **289 例**、`npm run check` 30 文件语法 + manifest 9/9、`npm run check:host-api` **21/21**（rc.5 / alpha.3）。

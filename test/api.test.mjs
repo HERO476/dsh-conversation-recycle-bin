@@ -1037,6 +1037,24 @@ test('connection: the Peer the Host already admitted is used without calling adm
   }
 })
 
+test('connection: a third argument that is not a Peer is not an admission', async () => {
+  // 0.3.32: `hostPeer !== undefined` made every non-Peer value count as "the Host
+  // already admitted this", so null / 0 / '' / false / {} / a rejection object
+  // skipped the fence entirely and reached the route. Only a plain object that is
+  // not the `{ rejection }` branch of `PeerAdmission` may stand in for the Peer.
+  const connection = { requestRejection: () => 401 }
+  for (const peer of [null, 0, '', false, {}, { rejection: 401 }]) {
+    const fixture = await makeFixture({ connection })
+    try {
+      const result = await call(fixture.api, '/sessions', { method: 'GET', peer })
+      assert.equal(result.status, 401, `expected 401 for peer=${JSON.stringify(peer)}`)
+      assert.equal(result.body.error.code, 'E_UNAUTHORIZED')
+    } finally {
+      await fixture.home.cleanup()
+    }
+  }
+})
+
 test('connection: an admit-only Host that throws fails closed with 503', async () => {
   const fixture = await makeFixture({
     connection: {
@@ -1289,6 +1307,34 @@ test('trash: a corrupt manifest is surfaced as unreadable and discardable once e
   }
 })
 
+test('trash: a confirmation is refused up front for an entry that does not exist', async () => {
+  // The route's comment promised this since 0.3.27 and the code only checked
+  // "non empty string": any caller could mint tokens for entries that were never
+  // allocated and crowd the bounded confirmation map with them.
+  const fixture = await makeFixture()
+  try {
+    for (const action of ['purge', 'discard']) {
+      const unknown = await call(fixture.api, '/trash/confirm', { body: { trashId: 'zz-abcdef', action } })
+      assert.equal(unknown.status, 404, `expected 404 for ${action}`)
+      assert.equal(unknown.body.error.code, 'E_TRASH_NOT_FOUND')
+    }
+    // A stranded directory (manifest unreadable) has no entry to purge, so purge
+    // refuses it while discard — the only way to reclaim the space — does not.
+    const strandedId = 'str-123456'
+    const strandedDir = join(fixture.paths.trashDir, strandedId)
+    await mkdir(join(strandedDir, 'memory'), { recursive: true })
+    await writeFile(join(strandedDir, 'manifest.json'), 'junk', 'utf8')
+    const purge = await call(fixture.api, '/trash/confirm', { body: { trashId: strandedId, action: 'purge' } })
+    assert.equal(purge.status, 409)
+    assert.equal(purge.body.error.code, 'E_TRASH_CONFLICT')
+    const discard = await call(fixture.api, '/trash/confirm', { body: { trashId: strandedId, action: 'discard' } })
+    assert.equal(discard.status, 200)
+    assert.equal(typeof discard.body.confirmation.token, 'string')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
 test('sessions: the list verdict follows the configured default mode (hard refuses live when stopping is off)', async () => {
   const fixture = await makeFixture({
     liveSessionIds: [S1],
@@ -1500,10 +1546,13 @@ test('trash: a malformed id is a 400 before any path is built', async () => {
     assert.equal(emptyConfirm.status, 400)
     assert.equal(emptyConfirm.body.error.code, 'E_BAD_REQUEST')
 
+    // 0.3.32 refuses here: the confirmation route validates the id shape itself,
+    // so no token is ever minted for one. It used to hand out a token for ANY
+    // string and let the discard route answer 400 afterwards.
     for (const trashId of ['../../etc', 'a/b', 'x'.repeat(200), 'not a valid id']) {
-      const result = await call(fixture.api, '/trash/discard', { body: { trashId, confirmToken: await trashToken(fixture.api, trashId, 'discard'), confirmPhrase: '' } })
-      assert.equal(result.status, 400, `expected 400 for ${JSON.stringify(trashId)}`)
-      assert.equal(result.body.error.code, 'E_BAD_REQUEST')
+      const confirm = await call(fixture.api, '/trash/confirm', { body: { trashId, action: 'discard' } })
+      assert.equal(confirm.status, 400, `expected 400 for ${JSON.stringify(trashId)}`)
+      assert.equal(confirm.body.error.code, 'E_BAD_REQUEST')
     }
   } finally {
     await fixture.home.cleanup()
@@ -2069,11 +2118,12 @@ test('errors: the confirmation, trash and memory failure codes are the ones the 
   // E_TRASH_NOT_FOUND: a well-formed id that was never allocated.
   fixture = await makeFixture()
   try {
-    const missingEntry = await call(fixture.api, '/trash/purge', {
-      body: { trashId: 'zz-abcdef', confirmPhrase: 'DELETE', confirmToken: await trashToken(fixture.api, 'zz-abcdef', 'purge') },
-    })
-    assert.equal(missingEntry.status, 404)
-    assert.equal(missingEntry.body.error.code, 'E_TRASH_NOT_FOUND')
+    // 0.3.32 refuses at the confirmation step, before the user is asked to type
+    // DELETE; the purge route answers the same code for a token that outlived its
+    // entry.
+    const unknownEntry = await call(fixture.api, '/trash/confirm', { body: { trashId: 'zz-abcdef', action: 'purge' } })
+    assert.equal(unknownEntry.status, 404)
+    assert.equal(unknownEntry.body.error.code, 'E_TRASH_NOT_FOUND')
   } finally {
     await fixture.home.cleanup()
   }
@@ -2287,6 +2337,55 @@ test('boot: a stale fiber cleanup never removes the route a newer apply installe
     assert.equal(routes.has(ROUTE_PREFIX), true, 'a stale cleanup removed the live route')
     for (const cleanup of second) cleanup()
     assert.equal(routes.has(ROUTE_PREFIX), false, 'the live cleanup must still release the route')
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    await home.cleanup()
+  }
+})
+
+test('boot: two app instances keep their own route slot', async () => {
+  // A Cordis app hands every `apply` a NEW child Context, so keying the slot by
+  // `ctx` would read one app's re-apply as two apps. 0.3.29 keyed it by nothing —
+  // one process-wide slot — which meant the second app's apply disposed the first
+  // app's route and archive hook, and the first app silently stopped filing
+  // archived conversations with a single info line to explain it. The root
+  // Context is the identity of "one app".
+  const home = await makeTempHome()
+  const savedHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home.root
+  try {
+    const { apply, ROUTE_PREFIX } = await import('../lib/index.js')
+    const makeApp = () => {
+      const routes = new Map()
+      const root = { name: 'app-root' }
+      const webServer = {
+        register({ kind, path, handler }) {
+          if (routes.has(path)) throw new Error(`webserver: duplicate ${kind} route "${path}"`)
+          routes.set(path, { kind, path, handler })
+          return () => { routes.delete(path) }
+        },
+      }
+      return { routes, root, webServer }
+    }
+    const appA = makeApp()
+    const appB = makeApp()
+    const ctxFor = (app, sink) => ({
+      root: app.root,
+      on: () => () => {},
+      effect: (fn) => { sink.push(fn()) },
+      webServer: app.webServer,
+      get: () => undefined,
+    })
+    const cleanupsA = []
+    const cleanupsB = []
+    apply(ctxFor(appA, cleanupsA), {})
+    apply(ctxFor(appB, cleanupsB), {})
+    assert.equal(appA.routes.has(ROUTE_PREFIX), true, 'the second app must not take over the first app route')
+    assert.equal(appB.routes.has(ROUTE_PREFIX), true)
+    for (const cleanup of cleanupsA) cleanup()
+    assert.equal(appA.routes.has(ROUTE_PREFIX), false, 'app A must release its own route')
+    assert.equal(appB.routes.has(ROUTE_PREFIX), true, 'app A cleanup removed app B route')
   } finally {
     if (savedHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = savedHome
@@ -3484,19 +3583,38 @@ test('auto: a skipped filing is auditable, not just a log line', async () => {
   }
 })
 
-test('security: permanent-deletion tokens stay bounded', async () => {
-  // `POST /trash/confirm` issues a token for any string. Without a ceiling that
-  // Map grows for the life of the Host (no log, no UI symptom), and the DELETE
-  // plan map's cleanup never touched it.
+test('security: permanent-deletion tokens stay bounded and are never evicted', async () => {
+  // `POST /trash/confirm` is authenticated-but-cheap. Without a ceiling that Map
+  // grows for the life of the Host (no log, no UI symptom), and the DELETE plan
+  // map's cleanup never touched it.
   const fixture = await makeFixture({ sessionIds: [S1] })
   try {
-    const { issueTrashConfirmation, trashConfirmationCount, trashConfirmationMax } = fixture.api.__test
-    for (let index = 0; index < 600; index += 1) {
-      await issueTrashConfirmation(`trash-${index % 3}`, 'purge')
+    const { issueTrashConfirmation, trashConfirmationCount, trashConfirmationHas, trashConfirmationMax } = fixture.api.__test
+    // A retry or a double click re-uses the live token: it must not spend two of
+    // the 512 slots, and the token the user is holding must stay the valid one.
+    const first = await issueTrashConfirmation('trash-a1', 'purge')
+    const second = await issueTrashConfirmation('trash-a1', 'purge')
+    assert.equal(second.token, first.token)
+    assert.equal(trashConfirmationCount(), 1)
+
+    // Filling the map with DISTINCT ids reaches the ceiling...
+    let refused = null
+    for (let index = 0; index < trashConfirmationMax + 5; index += 1) {
+      try {
+        await issueTrashConfirmation(`trash-${String(index).padStart(4, '0')}`, 'purge')
+      } catch (error) {
+        refused = error
+        break
+      }
     }
+    assert.ok(refused !== null, 'the ceiling must refuse instead of absorbing the overflow')
+    assert.equal(refused.code, 'E_RATE_LIMITED')
     const size = trashConfirmationCount()
     assert.ok(size <= trashConfirmationMax, `map must stay bounded, got ${size}`)
-    assert.ok(size > 0, 'the newest tokens must survive eviction')
+    // ...and the token a real user is holding survives. The old ceiling evicted
+    // the soonest-expiring tokens, so spam silently invalidated it and the next
+    // purge answered E_CONFIRM_INVALID for a confirmation that was never used.
+    assert.equal(trashConfirmationHas(first.token), true, 'the first token must never be evicted')
   } finally {
     await fixture.home.cleanup()
   }

@@ -207,7 +207,7 @@ memory  →  messages  →  session/catalog
 1. **私有 header 是 CSRF 围栏，不是认证。** 它是固定字面量，本机任何进程猜得到。把 `requireConnection` 设为 `false` 之后，本机任意进程可以走完 preview → delete → purge；这个组合只适合「本机没有其他用户」的部署。
 2. **`requireOwnerPeer` 在 DSH 0.2.2-rc.5 上无法区分第二个人。** 宿主的 `connection.admit()` 只会产出 `{ principal: { kind: 'owner' } }`，所以拿着浏览器 cookie 的第二个人在插件眼里就是 owner。反代部署必须让 `trustProxiedDeployment` 保持 `false`（默认）：此时宿主若报告 `allowsRemoteAuthorities`，破坏性路由直接 403，而不是继续宣称一个做不到的隔离。
 
-审计归属：`audit.source` 现在按请求区分 `desktop-ui` / `web-ui`（client 发送 `x-conversation-recycle-bin-surface`），缺失或未知时退回进程级判断。
+审计归属：`audit.source` **一律按进程判定**，不看请求。桌面端 Host 子进程由外壳以 `ELECTRON_RUN_AS_NODE=1` 拉起 Electron 二进制运行（`process.versions.electron` 有值）→ `desktop-ui`；独立 `dsh web` 没有该字段 → `web-ui`。客户端发送的 `x-conversation-recycle-bin-surface` 只是**声明**，只作为 `/archive-auto/ack` 记录里的 `claimedSource` 附注，不参与任何判断。已知边界：在浏览器标签页里访问桌面 Host 同样记 `desktop-ui`，两个载体在这一条上无法区分。
 
 ### 4.5 归档 → 回收站（`autoArchive`；保留策略由 `retentionMode` 决定）
 
@@ -224,11 +224,11 @@ memory  →  messages  →  session/catalog
 | 幂等 | 同一 `sessionId` 在 `pending/trashed/restoring/purging` 中最多一条；判定用既有 `trash.scanAll()`，不新增索引文件。`failed` 不算占用（允许重试），`pending` 复用（允许崩溃后收尾）。 |
 | 归属策略 | 自动路径**同样**逐会话跑 `evaluateSessionPolicy`：`protectedSessionIds`、`allowedWorkspaceRoots`、子代理/孤儿会话一律不登记，并以 `action:"auto-archive-skip"` 写入审计。 |
 | 审计归因 | 自动路径记 `actor:"system:archive-auto"`、`source:"auto-archive"`，并且**不写标题**（`title:null`），与 purge 的既有口径一致。跳过（限流 / 未找到 / 未归档 / 不可读）也写 `auto-archive-skip` 审计——宿主不重放事件，这是唯一能解释「为什么它没进回收站」的地方。 |
-| 保留策略 | `retentionMode: "hold"`（默认）→ 清扫一律 `deferred`，条目只能手动彻底删除，`/trash` 给 `hold:"auto-archive"` 且不下发倒计时。`"purge"` → 按 `trashRetentionDays` 清扫，倒计时恢复真实。**两种模式都不碰记忆。** |
+| 保留策略 | `retentionMode: "hold"`（默认）→ 清扫一律 `deferred`，条目只能手动彻底删除，`/trash` 给 `hold:"auto-archive"` 且不下发倒计时。`"purge"` → 按 `trashRetentionDays` 清扫，倒计时恢复真实。**两种模式都不碰记忆。** `requireOwnerPeer: true` 时 `purge` 被强制降级为 `hold`：自动路径不带 principal，否则等于替 owner 门没见过的 peer 做永久删除。 |
 | 归属门禁 | `/archive-auto/ack` 与删除路由同权：它不删东西，但它是这条自动通道的**使能开关**，所以 `requireOwnerPeer: true` 时同样要求 owner。 |
 | 时钟护栏 | 同一进程内两次清扫间隔 > 24h 视为墙钟跳变（NTP 纠偏、快照恢复、手改时间）：本轮只推进高水位、不销毁，下一轮（6h 后）恢复正常。首次启动不设护栏——机器确实没运行，条目确实更旧。 |
 | 恢复语义 | 由归档产生的条目，快照里 `archived:true`；「恢复」对该来源强制**取消归档**，否则会「提示恢复成功、会话仍隐藏」。 |
-| 开关 | 三态 `unasked / on / off`，存 `<dataDir>/auto-archive.json`（不是配置：配置在激活期只读，没有写配置路由）。**`unasked` 永不执行**——「默认开启」表现为升级提示里预选「开启」，而不是替用户启动不可逆计时。关闭只挡**新增**；已在册条目照样留在回收站，直到用户手动彻底删除（保留期对自动条目不再生效，见本节开头）。 |
+| 开关 | 三态 `unasked / on / off`，存 `<dataDir>/auto-archive.json`（不是配置：配置在激活期只读，没有写配置路由）。**`unasked` 永不执行**——「默认开启」表现为升级提示里预选「开启」，而不是替用户启动不可逆计时。关闭只挡**新增**；已在册条目照样留在回收站，直到用户手动彻底删除（`hold` 模式下保留期对自动条目不生效；`purge` 模式按保留期销毁，但与 `requireOwnerPeer: true` 组合时被强制降级为 `hold`）。 |
 | 提示 | 设置页一次性询问，去重状态在宿主侧（清浏览器缓存不会重复弹、也不能被伪造跳过）。`enabled:false` 时该 ack 路由仍可达（否则问题永远答不了），但它只写状态文件、不删任何东西。 |
 | 何时不可用 | 宿主没有事件总线 / 不发布该事件时：`/state.autoArchive.hookAvailable=false`，设置页明说「无法运行」，不会假装承诺 30 天清理。`npm run check:host-api` 也断言这两个事件仍然存在（发布前用 `npm run check:host-api:strict`：没有宿主直接失败，而不是跳过）。 |
 
@@ -289,7 +289,7 @@ dsh-conversation-recycle-bin/
 │     ├─ auto-archive-store.js   # <dataDir>/auto-archive.json（三态状态，原子写）
 │     ├─ archive-hook.js         # 订阅 workspace/session-archived|unarchiving（同步、不外抛）
 │     └─ api.js                 # 同源 HTTP API、确认 token、限流
-└─ test/                        # 284 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟
+└─ test/                        # 294 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟
 ```
 
 ---
@@ -298,7 +298,7 @@ dsh-conversation-recycle-bin/
 
 ```powershell
 cd D:\Users\34332\AI\dsh-conversation-recycle-bin
-npm test                     # 依次跑 test/*.test.mjs（12 个文件、284 个用例）；任一失败仍会跑完全部再汇总
+npm test                     # 依次跑 test/*.test.mjs（12 个文件、294 个用例）；任一失败仍会跑完全部再汇总
 npm run check                # 语法 + manifest
 npm run check:host-api       # 静态契约：本机所装的 dsh 是否仍与插件的用法一致（含归档事件是否仍被发布；不需要 Host 在跑，也不需要会话）
 npm run check:host-runtime -- --launch=<桌面端 Host 启动 URL>   # 运行态：插件是否真的挂载并应答
