@@ -134,7 +134,7 @@ async function makeFixture({
     // that does not publish the service.
     ...(connection === null ? {} : { connection }),
   }
-  const config = normalizeConfig({
+  const normalized = normalizeConfig({
     // Every fixture below deliberately omits the `connection` service, so it
     // has to opt out of the (default-on) requirement. The refusal path itself
     // is covered by `connection: a Host without a connection service refuses
@@ -147,7 +147,8 @@ async function makeFixture({
     // `delay`), so they are unaffected by this default.
     foreignWriterGraceMs: 0,
     ...configOverrides,
-  }).value
+  })
+  const config = normalized.value
   const paths = resolveDataPaths(home.root)
   const logs = []
   // Everything the plugin logged, including the automatic path's skip reasons: a
@@ -157,6 +158,7 @@ async function makeFixture({
     ctx: { get: (name) => services[name], ...ctxExtra },
     config,
     paths,
+    configWarnings: normalized.warnings,
     ...(clock === null ? {} : { now: clock }),
     logger: {
       error: (...args) => logs.push(args.join(' ')),
@@ -1038,17 +1040,41 @@ test('connection: the Peer the Host already admitted is used without calling adm
 })
 
 test('connection: a third argument that is not a Peer is not an admission', async () => {
-  // 0.3.32: `hostPeer !== undefined` made every non-Peer value count as "the Host
-  // already admitted this", so null / 0 / '' / false / {} / a rejection object
-  // skipped the fence entirely and reached the route. Only a plain object that is
-  // not the `{ rejection }` branch of `PeerAdmission` may stand in for the Peer.
+  // `hostPeer !== undefined` made every non-Peer value count as "the Host already
+  // admitted this", so null / 0 / '' / false / {} / a rejection object skipped the
+  // fence entirely and reached the route. Requiring a KEY was not enough either:
+  // `{ peer: { rejection: 401 } }`, `{ peer: undefined }` and `{ principal: null }`
+  // all carry a key while meaning "not admitted", and the owner gate answers the
+  // same inputs with 401 — two gates on one handler must not disagree.
   const connection = { requestRejection: () => 401 }
-  for (const peer of [null, 0, '', false, {}, { rejection: 401 }]) {
+  for (const peer of [
+    null, 0, '', false, {}, { rejection: 401 },
+    { peer: undefined }, { peer: null }, { peer: { rejection: 401 } }, { peer: 401 },
+    { principal: null }, { principal: 401 },
+  ]) {
     const fixture = await makeFixture({ connection })
     try {
       const result = await call(fixture.api, '/sessions', { method: 'GET', peer })
       assert.equal(result.status, 401, `expected 401 for peer=${JSON.stringify(peer)}`)
       assert.equal(result.body.error.code, 'E_UNAUTHORIZED')
+    } finally {
+      await fixture.home.cleanup()
+    }
+  }
+})
+
+test('connection: an admitted Peer in either shape still passes', async () => {
+  // The value check must not turn a real Peer into a 503. Both shapes the Host
+  // can produce are accepted: the flattened `{ principal }` scope and the
+  // `{ peer: { principal } }` admission wrapper.
+  for (const peer of [
+    { principal: { kind: 'owner' } },
+    { peer: { principal: { kind: 'owner' } } },
+  ]) {
+    const fixture = await makeFixture({ connection: { requestRejection: () => 401 } })
+    try {
+      const result = await call(fixture.api, '/sessions', { method: 'GET', peer })
+      assert.equal(result.status, 200, `expected 200 for peer=${JSON.stringify(peer)}`)
     } finally {
       await fixture.home.cleanup()
     }
@@ -1330,6 +1356,98 @@ test('trash: a confirmation is refused up front for an entry that does not exist
     const discard = await call(fixture.api, '/trash/confirm', { body: { trashId: strandedId, action: 'discard' } })
     assert.equal(discard.status, 200)
     assert.equal(typeof discard.body.confirmation.token, 'string')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('trash: a manifest that cannot be READ is a stranded entry, not a 500', async () => {
+  // `trash.read()` only maps ENOENT to `null`; every other IO error throws. The
+  // confirmation route called it bare, so a manifest that is unreadable (EACCES or
+  // EBUSY from an indexer/antivirus, EISDIR from a damaged copy) answered
+  // 500 E_INTERNAL — while `/trash` lists that same directory as `unreadable` and
+  // the Client renders a Discard button for it. A throw here means "I cannot read
+  // the manifest", which is exactly the stranded case `discard` exists for.
+  const fixture = await makeFixture()
+  try {
+    const brokenId = 'eisdir-123456'
+    const brokenDir = join(fixture.paths.trashDir, brokenId)
+    // A directory named manifest.json makes readFile fail with EISDIR.
+    await mkdir(join(brokenDir, 'manifest.json'), { recursive: true })
+
+    const purge = await call(fixture.api, '/trash/confirm', { body: { trashId: brokenId, action: 'purge' } })
+    assert.equal(purge.status, 409, 'an unreadable manifest is a conflict, not a server error')
+    assert.equal(purge.body.error.code, 'E_TRASH_CONFLICT')
+
+    const discard = await call(fixture.api, '/trash/confirm', { body: { trashId: brokenId, action: 'discard' } })
+    assert.equal(discard.status, 200)
+    assert.equal(typeof discard.body.confirmation.token, 'string')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('security: re-using a confirmation renews it instead of handing back a nearly expired one', async () => {
+  // Reuse returned the ORIGINAL expiry, so a retry at the tail of the window gave
+  // the user a token that expired milliseconds later and their next purge answered
+  // E_CONFIRM_EXPIRED — for a confirmation they had just re-requested.
+  let clock = 1_700_000_000_000
+  const fixture = await makeFixture({ configOverrides: { confirmTokenTtlMs: 5_000 }, clock: () => clock })
+  try {
+    const { issueTrashConfirmation } = fixture.api.__test
+    const first = await issueTrashConfirmation('t-000001', 'purge')
+    assert.equal(first.expiresAt, clock + 5_000)
+
+    clock += 4_000
+    const again = await issueTrashConfirmation('t-000001', 'purge')
+    assert.equal(again.token, first.token, 'the same pair must reuse the live token')
+    assert.equal(again.expiresAt, clock + 5_000, 'reuse must renew the deadline')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('security: the confirmation route is rate limited', async () => {
+  // It was pure memory until 0.3.32 made it probe the disk (one manifest read plus
+  // one readdir for a stranded directory), so it became a cheap way to make the
+  // Host do file IO. The window is generous for a human (120/min) and still stops
+  // a loop. A malformed id is refused BEFORE this budget, so a client cannot burn
+  // it with garbage.
+  const fixture = await makeFixture()
+  try {
+    let limited = null
+    for (let index = 0; index < 130; index += 1) {
+      const result = await call(fixture.api, '/trash/confirm', { body: { trashId: 'zz-abcdef', action: 'purge' } })
+      if (result.status === 429) {
+        limited = result
+        break
+      }
+      assert.equal(result.status, 404, 'a well-formed unknown id answers 404 until the window fills')
+    }
+    assert.ok(limited !== null, 'the window must close instead of letting the route run unbounded')
+    assert.equal(limited.body.error.code, 'E_RATE_LIMITED')
+  } finally {
+    await fixture.home.cleanup()
+  }
+})
+
+test('state: a config the Host silently adjusted is explained on the wire', async () => {
+  // `normalizeConfig` downgrades `retentionMode: 'purge'` to `hold` when
+  // `requireOwnerPeer` is on, and that warning only reached the Host console:
+  // the Settings page showed `hold`, the config file said `purge`, and nothing
+  // explained the difference. `/state` now carries the list.
+  const fixture = await makeFixture({
+    configOverrides: { requireOwnerPeer: true, autoArchive: { retentionMode: 'purge' } },
+  })
+  try {
+    const result = await call(fixture.api, '/state', { method: 'GET' })
+    assert.equal(result.status, 200)
+    assert.equal(result.body.state.autoArchive.retentionMode, 'hold')
+    assert.ok(Array.isArray(result.body.state.configWarnings))
+    assert.ok(
+      result.body.state.configWarnings.some((line) => line.includes('requireOwnerPeer')),
+      'the downgrade must say why',
+    )
   } finally {
     await fixture.home.cleanup()
   }

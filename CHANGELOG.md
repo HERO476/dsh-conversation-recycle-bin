@@ -3,6 +3,37 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.33] — 2026-12-11
+
+对 v0.3.30 / v0.3.31 / v0.3.32 三版做桌面端 + 网页端复查后的落地。**复查结论：0.3.32 的修复本身引入了 1 条回归、留下 2 个洞、带来 3 处新风险**，本版收口。基线：`npm test` 12 文件 / **301 例**（+7）、`npm run check` 30 文件语法 + manifest 9/9、`npm run check:host-api` **21/21**（rc.5）。
+
+新增的 8 条用例先在**未修改的 v0.3.32 worktree** 上跑过，全部变红（core 1 / api 5 / contract 2），再在修复后跑绿——不是事后补的断言。
+
+### Fixed
+
+- **`/sessions` 的归档标记变陈旧（中低，0.3.32 引入的真回归，双载体）**：`invalidateState()` 只丢 registry 快照，而 `buildList()` 把 `archived` 烘进了 list 行、list 缓存有 1.5 s TTL。归档/取消归档后侧栏会把它放在错的一侧。现在 `loadList()` 返回前用当前 registry 重新叠加 `archived`/`pinned`（一次 `readWorkspaceState()` + 每行 Set 查找，重建本身仍走缓存）。`known === false`（registry 读不到）时保留行内值——那是更早一次成功读的结果，比空集更准。
+- **`pinned` 仍是 OR，与 `archived` 不对称（低，0.3.31 遗留）**：`inspect()` 的 `pinned` 改为与 `archived` 相同的 `known` 判定；`list()` 通过上面的叠加一并修正。
+- **第三参只判键不判值（中，0.3.32 没修完）**：`admittedPeer` 曾只要含 `principal` 或 `peer` 键就放行，于是 `{ peer: { rejection: 401 } }`、`{ peer: undefined }`、`{ principal: null }` 全被当成「宿主已准入」，而同一 handler 的 owner 门对这些输入是 401。现在 `peer` 分支要求内层是对象且不含 `rejection`，`principal` 分支要求是对象。rc.5 只传两个实参，此路径当前不可达；alpha 未验证。
+- **manifest 读不出来时 `/trash/confirm` 返回 500（中低，0.3.32 的新失败点）**：`trash.read()` 只把 ENOENT 归 `null`，其余 IO 错误直接抛（EACCES/EBUSY 来自索引器或杀软，EISDIR 来自损坏副本）。过去裸调用让这条路径变成 `500 E_INTERNAL`，而 `/trash` 正为同一目录渲染 Discard 按钮。现在读出异常一律按「读不出的残骸」处理：`purge` → 409 `E_TRASH_CONFLICT`，`discard` → 200。
+- **令牌复用不续期（低）**：命中复用时返回原 `expiresAt`，在 TTL 尾部重试会拿到毫秒后过期的令牌，下一次 purge 报 `E_CONFIRM_EXPIRED` —— 而用户刚重新确认过。现在复用会滑动到 `now() + confirmTokenTtlMs`。
+- **`/trash/confirm` 成了不限流的 fs 路由（低—中）**：0.3.32 让它从纯内存变成一次 `readFile` + 一次 `readdir`，却没接任何限流。现在它有独立窗口（120 次/分钟），**不**占用用户的删除配额——一次「彻底删除」是一次 confirm 加一次 purge，两个都收费会让正常操作减半。畸形 id 在限流之前就被 400 拒绝，不能用垃圾请求烧配额。
+- **`shortPath` 的 home 判定区分大小写（低，隐私，双载体）**：`c:/users/34332`、`C:\users\34332`、`C:\Documents and Settings\bob`、`\\server\Users\bob` 都会吐出账户名。四个正则加 `i`，并补上遗留 profile 根与 UNC 两种形态。
+- **配置降级对用户不可见（低）**：`requireOwnerPeer` + `retentionMode: 'purge'` 被强制降级为 `hold` 时，warning 只进 Host console，`/state` 不承载——设置页显示 `hold`，配置文件写 `purge`，无人解释。现在 `normalizeConfig` 的 warnings 传到 API 并通过 `GET /state.configWarnings` 下发。
+- **`verify-host-api` 的 handler 抽取器会假红（低，验收工具）**：正则 `handler\s*[:(]` 的 `(` 分支是死代码（吃掉 `(` 后又要求一个 `(`），只有 `handler: (…) =>` 这一种声明能被解析；`const handler = (…) =>` 和方法简写 `handler(…) {}` 都是 NO MATCH，健康 Host 换个写法就被判「找不到参数表」。改为 `[=:]` + 前向否定锁（排除 `responder.handler(req, res)` 这类调用点），并新增 `handlerExtractorSelfTest()` 用六种形状自证——此前只有 `isHandlerSignature` 的自测，抽取器本身从未被自测，这正是假红漏出去的原因。
+- **schema 文档漂移（低）**：`requireSameOrigin` 仍写「`dsh-app://app` 被信任」，没跟上 0.3.32 改成 `connectionFencePresent()` 的收紧。补上「仅当 connection 服务实际挂载时」的限定。
+
+### Tests
+
+- 新增 7 例（294 → 301）：`trash: a manifest that cannot be READ is a stranded entry, not a 500`、`security: re-using a confirmation renews it instead of handing back a nearly expired one`、`security: the confirmation route is rate limited`、`state: a config the Host silently adjusted is explained on the wire`、`gateway: invalidateState leaves no stale archive flag on a list row`、`gateway: a row stays pinned only while the registry says so`、`connection: an admitted Peer in either shape still passes`。
+- 扩写 2 例：`connection: a third argument that is not a Peer is not an admission`（非法形状 6 → 12 组）、`shortPath: …`（补小写盘符、`Documents and Settings`、UNC）。
+
+### Not verified in this release
+
+- **`0.2.3-alpha.3` 上的一切仍未实测**（本机只有 rc.5）。`admittedPeer` 的值校验只证明 rc.5（不传第三参）不受影响；alpha 若真的传 `{ peer: { rejection } }`，本版会正确回落到闸门，但「alpha 到底传什么」仍无证据。
+- **网页端本机没有该载体**：`profiles/web` 的 `dependencies` 为空、没有独立 `dsh web` 进程；本轮 6272 是桌面端 Host。网页端结论全部来自「同一份 rc.5 代码面」的静态推断。
+- 桌面端真机 E2E 未执行（未启动应用、未发起删除/归档请求）；`system:retention` 的落库效果需要真实定时器到点，未验证。
+- 双 Host 共享 `DSH_HOME` 的并发（`E_LOCK_BUSY` / 双写 `auto-archive.json` / 审计交错 append）仍属静态推断。
+
 ## [0.3.32] — 2026-12-04
 
 对 v0.3.29 / v0.3.30 / v0.3.31 三个版本做桌面端 + 网页端复查后的落地。基线：`npm test` 12 文件 / **294 例**（+5）、`npm run check` 30 文件语法 + manifest 9/9、`npm run check:host-api` **21/21**（rc.5）。

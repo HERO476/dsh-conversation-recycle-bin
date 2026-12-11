@@ -51,19 +51,26 @@ const hostArg = args.find((value) => value.startsWith('--host='))?.slice('--host
   ?? ''
 
 /**
- * Every `handler(...)` parameter list in a Host source file.
+ * Every `handler(...)` declaration in a Host source file.
  *
- * The previous assertion was `/handler\s*\(req[^)]*res[^)]*\)/`, which matched
- * `handler(req, res)`, `handler(req, res, peer)` AND `handler(req, res, extra1,
- * extra2)` — it proved that the two names appeared in that order, not that the
- * shape the plugin depends on survived. A reviewer test can only be trusted if a
- * wrong shape fails, so the check now parses the list and counts.
+ * Two earlier versions of this extraction were wrong in opposite directions. The
+ * first (`/handler\s*\(req[^)]*res[^)]*\)/`) matched a four-argument list as
+ * happily as a two-argument one. The second (`/handler\s*[:(].../`) only ever
+ * matched the `handler: (…) =>` property form: its `(` alternative consumed the
+ * paren and then demanded another one, so `const handler = (req, res, peer) =>`
+ * and the method shorthand `handler(req, res) {}` produced NO MATCH and the
+ * assertion failed with "no parameter list found" — a false red on a healthy
+ * Host that merely changed declaration style.
+ *
+ * `[=:]` instead of `[:(]` covers the assignment form; the property form still
+ * works; the lookbehind keeps `responder.handler(req, res)` (a CALL site, which
+ * says nothing about the declared shape) out of the result.
  * @param {string} source
  * @returns {string[][]} one entry per parameter list, split on commas
  */
 function handlerParameterLists(source) {
   const lists = []
-  const pattern = /handler\s*[:(]\s*(?:async\s+)?(?:function\s*)?\(([^)]*)\)/gu
+  const pattern = /(?<![.\w$])handler\b\s*(?:[=:]\s*)?(?:async\s+)?(?:function\s*(?:[A-Za-z_$][\w$]*\s*)?)?\(([^()]*)\)/gu
   let match
   while ((match = pattern.exec(source)) !== null) {
     lists.push(match[1].split(',').map((part) => part.trim()).filter((part) => part !== ''))
@@ -94,7 +101,7 @@ function isHandlerSignature(params) {
  * Prove the parser above can fail.
  *
  * A reviewer that cannot be made to go red is decoration. These samples are the
- * three shapes a Host upgrade can produce; the fourth must be refused.
+ * shapes a Host upgrade can produce; the last must be refused.
  * @returns {string | null} a description of the failing sample, or `null`
  */
 function handlerSignatureSelfTest() {
@@ -108,6 +115,30 @@ function handlerSignatureSelfTest() {
   for (const [text, expected] of samples) {
     const actual = isHandlerSignature(text.split(',').map((part) => part.trim()))
     if (actual !== expected) return `self-test: (${text}) answered ${actual}, expected ${expected}`
+  }
+  return null
+}
+
+/**
+ * Prove the EXTRACTOR can see every declaration shape, and cannot see a call.
+ *
+ * The signature self-test above only exercises `isHandlerSignature`; it stayed
+ * green while the extractor was blind to two of the three shapes a Host can use,
+ * which is how a false red reached a release candidate.
+ * @returns {string | null} a description of the failing sample, or `null`
+ */
+function handlerExtractorSelfTest() {
+  const samples = [
+    ['property', 'register({ kind: "prefix", handler: (req, res, peer) => {} })', 1],
+    ['assignment', 'const handler = (req, res, peer) => {}', 1],
+    ['shorthand', 'handler(req, res, peer) {}', 1],
+    ['async assign', 'const handler = async (req, res) => {}', 1],
+    ['call site', 'await responder.handler(req, res)', 0],
+    ['member call', 'server.handler(req, res, peer)', 0],
+  ]
+  for (const [name, source, expected] of samples) {
+    const found = handlerParameterLists(source).length
+    if (found !== expected) return `self-test (${name}): extracted ${found} list(s), expected ${expected}`
   }
   return null
 }
@@ -499,7 +530,7 @@ async function main() {
       const handlerLists = handlerParameterLists(webServer)
       const accepted = handlerLists.filter(isHandlerSignature)
       const widened = handlerLists.filter((params) => params.length >= 4)
-      const selfTest = handlerSignatureSelfTest()
+      const selfTest = handlerSignatureSelfTest() ?? handlerExtractorSelfTest()
       record(
         'webServer handler keeps the (req, res, peer?) signature',
         selfTest === null && accepted.length > 0 && widened.length === 0,

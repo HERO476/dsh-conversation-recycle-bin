@@ -284,4 +284,13 @@ test('shortPath: a path that ends at a home directory hides the account name', (
   assert.equal(shortPath('/Users/bob'), '<path>')
   assert.equal(shortPath('/root'), '<path>')
   assert.equal(shortPath('D:\\a\\b\\session.jsonl'), 'session.jsonl')
+  // Windows paths are case-insensitive and toolchains emit lowercase drive
+  // letters and directory names freely, so a case-sensitive rule leaked the
+  // account name for exactly the spellings most likely to appear.
+  assert.equal(shortPath('c:/users/34332'), '<path>')
+  assert.equal(shortPath('C:\\users\\34332'), '<path>')
+  assert.equal(shortPath('c:\\USERS\\34332'), '<path>')
+  // The legacy profile root and a UNC share stop at a user the same way.
+  assert.equal(shortPath('C:\\Documents and Settings\\bob'), '<path>')
+  assert.equal(shortPath('\\\\server\\Users\\bob'), '<path>')
 })

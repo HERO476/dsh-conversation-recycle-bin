@@ -167,3 +167,44 @@ test('gateway: workspace.json archived/pinned sets are read verbatim', async () 
     assert.deepEqual([...state.pinned], ['session-pinned'])
   })
 })
+
+test('gateway: invalidateState leaves no stale archive flag on a list row', async () => {
+  // `invalidateState()` drops only the registry snapshot — the archive path uses
+  // it so a batch archive does not rebuild the whole list per conversation. But
+  // `buildList()` bakes `archived` into its rows and the list cache lives for
+  // 1.5 s, so `/sessions` kept reporting the pre-archive grouping. A frozen clock
+  // makes the cache never expire, which is the worst case of that window.
+  await withFixture(7, async ({ paths, ctx }) => {
+    const clock = 1_700_000_000_000
+    const gateway = createSessionGateway({ ctx, paths, now: () => clock })
+
+    await writeFile(paths.workspaceFile, JSON.stringify({ global: { archivedSessionIds: [SESSION_ID], pinnedSessionIds: [] } }))
+    gateway.invalidate()
+    const before = await gateway.list()
+    assert.equal(before[0].archived, true)
+
+    // The user un-archives it; the archive path only invalidates the registry.
+    await writeFile(paths.workspaceFile, JSON.stringify({ global: { archivedSessionIds: [], pinnedSessionIds: [] } }))
+    gateway.invalidateState()
+
+    const after = await gateway.list()
+    assert.equal(after[0].archived, false, 'a list row must not report a stale archive flag')
+    assert.equal((await gateway.inspect(SESSION_ID)).archived, false)
+  })
+})
+
+test('gateway: a row stays pinned only while the registry says so', async () => {
+  await withFixture(7, async ({ paths, ctx }) => {
+    const clock = 1_700_000_000_000
+    const gateway = createSessionGateway({ ctx, paths, now: () => clock })
+
+    await writeFile(paths.workspaceFile, JSON.stringify({ global: { archivedSessionIds: [], pinnedSessionIds: [SESSION_ID] } }))
+    gateway.invalidate()
+    assert.equal((await gateway.list())[0].pinned, true)
+
+    await writeFile(paths.workspaceFile, JSON.stringify({ global: { archivedSessionIds: [], pinnedSessionIds: [] } }))
+    gateway.invalidateState()
+    assert.equal((await gateway.list())[0].pinned, false)
+    assert.equal((await gateway.inspect(SESSION_ID)).pinned, false)
+  })
+})
