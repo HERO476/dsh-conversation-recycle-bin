@@ -3,6 +3,18 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.35] — 2026-12-13
+
+修 `0.3.34` 的**发布物缺陷**：安装后的包跑不了 `npm test`。
+
+### Fixed
+
+- **`host-contract.snapshot.json` 没有进 tarball（中，发布物）**：`0.3.34` 新增的 `test/host-probe.test.mjs` 会读这个快照（断言「快照的 Host 线在 `REGRESSION_TESTED_HOST_LINES` 内」），但 `package.json#files` 从来没列过它——本地仓库里有、`npm pack` 出去就没有。后果是从 registry 装下来后 `node test/host-probe.test.mjs` 直接 `ENOENT`，进而 `npm test` 红，而本地全绿，属于「发布物与仓库不一致」这一类最难自查的缺陷。已把 `host-contract.snapshot.json` 加进 `files`，并在解包后的 tarball 里跑完整套件验证。
+
+### Not verified in this release
+
+- 上一版 `0.3.34` 的代码内容没有问题（release 说明、CHANGELOG、AUDIT 与 `0.3.34` 的可执行部分全部有效），缺的只是发布清单里的一行；`0.3.34` 仍在 registry 上，未撤回。
+
 ## [0.3.34] — 2026-12-13
 
 对**最新版桌面端 / 网页端**（`@deepseek-ai/dsh-desktop` 与 `@deepseek-ai/dsh` 均为 **0.3.0-rc.1**，Windows stable feed 与 npm `next` 一致）复查后的落地。基线：`npm test` **14 文件 / 311 例**（+10）、`npm run check` 30 文件语法 + manifest 9/9、`npm run check:host-api` **21/21**（0.3.0-rc.1）。
