@@ -1,5 +1,5 @@
 {
-  "hostVersion": "0.2.2-rc.5",
+  "hostVersion": "0.3.0-rc.1",
   "assertions": [
     "host package.json is readable",
     "plugin engines.dsh admits the installed host",

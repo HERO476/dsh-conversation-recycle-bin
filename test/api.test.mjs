@@ -2511,6 +2511,62 @@ test('boot: two app instances keep their own route slot', async () => {
   }
 })
 
+test('boot: a cordis >= 4 context publishes its root behind a symbol, not `ctx.root`', async () => {
+  // Cordis 4 puts the root Context on `ctx[Symbol.for('cordis.root')]`. Reading
+  // `ctx.root` on its proxy throws `cannot get property "root" without inject` —
+  // DSH 0.3.0-rc.1 killed the plugin fiber exactly there, before the route was
+  // registered. The slot lookup must use the symbol (and keep both reads guarded).
+  const home = await makeTempHome()
+  const savedHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home.root
+  try {
+    const { apply, ROUTE_PREFIX } = await import('../lib/index.js')
+    const ROOT = Symbol.for('cordis.root')
+    const makeApp = () => {
+      const routes = new Map()
+      const root = { name: 'app-root' }
+      const webServer = {
+        register({ kind, path, handler }) {
+          if (routes.has(path)) throw new Error(`webserver: duplicate ${kind} route "${path}"`)
+          routes.set(path, { kind, path, handler })
+          return () => { routes.delete(path) }
+        },
+      }
+      return { routes, root, webServer }
+    }
+    // The cordis 4 access guard: any undeclared non-symbol property throws.
+    const guarded = (target) => new Proxy(target, {
+      get(t, prop, receiver) {
+        if (typeof prop === 'symbol' || Reflect.has(t, prop)) return Reflect.get(t, prop, receiver)
+        throw new Error(`cannot get property "${String(prop)}" without inject`)
+      },
+    })
+    const appA = makeApp()
+    const appB = makeApp()
+    const ctxFor = (app, sink) => guarded({
+      [ROOT]: app.root,
+      on: () => () => {},
+      effect: (fn) => { sink.push(fn()) },
+      webServer: app.webServer,
+      get: () => undefined,
+    })
+    assert.throws(() => ctxFor(appA, []).root, /without inject/, 'the fixture must reproduce the cordis guard')
+    const cleanupsA = []
+    const cleanupsB = []
+    apply(ctxFor(appA, cleanupsA), {})
+    apply(ctxFor(appB, cleanupsB), {})
+    assert.equal(appA.routes.has(ROUTE_PREFIX), true, 'the symbol root must reach the route registration')
+    assert.equal(appB.routes.has(ROUTE_PREFIX), true, 'two app roots must keep separate slots')
+    for (const cleanup of cleanupsA) cleanup()
+    assert.equal(appA.routes.has(ROUTE_PREFIX), false, 'app A must release its own route')
+    assert.equal(appB.routes.has(ROUTE_PREFIX), true, 'app A cleanup removed app B route')
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    await home.cleanup()
+  }
+})
+
 test('desktop shell: the forwarder header set (no Origin) still reaches the route', async () => {
   const pool = { owner: { kind: 'owner' } }
   const connection = {
