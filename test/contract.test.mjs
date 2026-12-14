@@ -78,6 +78,26 @@ test('gateway: the per-session projection (v7) supplies the title when the legac
     // Host 0.2.2+ no longer writes `storages/session_projcache.json`; before
     // this fallback every list row rendered untitled.
     assert.equal(rows[0].title, 'Projection title')
+    // Missing bulk table is reported as absent, not as an unversioned file.
+    assert.equal(gateway.diagnostics().legacyTitles, 'absent')
+    assert.equal(gateway.diagnostics().projection.absent, 0)
+    assert.equal(gateway.diagnostics().projection.malformed, 0)
+  })
+})
+
+test('gateway: a session without a projection checkpoint is absent, not malformed', async () => {
+  // A brand-new blank session, an imported log, or a cleared cache legitimately
+  // has no checkpoint yet. Counting that as "malformed" made `/state` report
+  // format damage and failed the runtime probe on a healthy Host.
+  await withFixture(7, async ({ paths, ctx }) => {
+    await rm(join(paths.storagesDir, 'session_projcache', 'sessions', `${SESSION_ID}.json`), { force: true })
+    const gateway = createSessionGateway({ ctx, paths, now: () => 1_700_000_000_350 })
+    const rows = await gateway.list()
+    assert.equal(rows[0].title, '')
+    const diagnostics = gateway.diagnostics()
+    assert.equal(diagnostics.projection.absent, 1)
+    assert.equal(diagnostics.projection.malformed, 0)
+    assert.equal(diagnostics.legacyTitles, 'absent')
   })
 })
 

@@ -63,6 +63,7 @@
     "check": "node scripts/check-syntax.mjs && node test/manifest.test.mjs",
     "check:host-api": "node scripts/verify-host-api.mjs",
     "check:host-api:strict": "node scripts/verify-host-api.mjs --require-host",
+    "check:host-mount": "node scripts/verify-host-mount.mjs",
     "check:host-runtime": "node scripts/verify-host-contract.mjs",
     "prepack": "node scripts/clean-tmp.mjs"
   },

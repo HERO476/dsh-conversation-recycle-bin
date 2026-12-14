@@ -328,10 +328,14 @@ async function main() {
   if (diagnostics !== undefined && typeof diagnostics === 'object') {
     const foreign = Number(diagnostics.projection?.foreignVersion ?? 0)
     const malformed = Number(diagnostics.projection?.malformed ?? 0)
+    // A session with no checkpoint yet is `absent`, not malformed: a brand-new
+    // blank session, an imported log, or a cache that was cleared are all
+    // healthy. Only a file that EXISTS with an unexpected shape is drift.
+    const absent = Number(diagnostics.projection?.absent ?? 0)
     record(
       'projection checkpoints are a format this build reads',
       foreign === 0 && malformed === 0,
-      `foreignVersion ${foreign}, malformed ${malformed}, legacyTitles ${String(diagnostics.legacyTitles)}`,
+      `foreignVersion ${foreign}, malformed ${malformed}, absent ${absent}, legacyTitles ${String(diagnostics.legacyTitles)}`,
     )
   } else {
     record('state reports projection diagnostics', false, 'state.diagnostics missing (older plugin build?)')

@@ -22,7 +22,19 @@ export async function makeTempHome(prefix = 'dsh-conversation-recycle-bin-test-'
   await mkdir(join(root, 'storages'), { recursive: true })
   // Windows keeps directory handles briefly after a read/rename; a bare
   // recursive rm intermittently fails with EBUSY and leaves a fixture behind.
-  const cleanup = () => rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 60 })
+  // `fs.rm` retries EBUSY/ENOTEMPTY itself, but virtiofs (some CI containers)
+  // also surfaces a transient EAGAIN from rmdir, which `maxRetries` ignores.
+  const cleanup = async () => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 60 })
+        return
+      } catch (error) {
+        if (error?.code !== 'EAGAIN' || attempt >= 8) throw error
+        await new Promise((resolve) => setTimeout(resolve, 60 * (attempt + 1)))
+      }
+    }
+  }
   return { root, cleanup }
 }
 

@@ -79,6 +79,215 @@ function handlerParameterLists(source) {
 }
 
 /**
+ * Classify one extracted parameter list by its SECOND parameter.
+ *
+ * 0.3.0 declares two different `handler` properties in the same package: an HTTP
+ * route `(req, res, peer?)` and a WebSocket upgrade `(req, socket, head, peer?)`.
+ * The extractor cannot tell them apart by name, but the second parameter can:
+ * `res`/`response` is HTTP, `socket` is an upgrade. Treating the upgrade's four
+ * parameters as HTTP handler drift turned a healthy 0.3.0 Host red.
+ * @param {string[]} params
+ * @returns {boolean}
+ */
+function isHttpHandlerList(params) {
+  return params.length >= 2 && /^(?:req|request)\b/iu.test(params[0]) && /^(?:res|response)\b/iu.test(params[1])
+}
+
+/** @param {string[]} params */
+function isUpgradeHandlerList(params) {
+  return params.length >= 2 && /^(?:req|request)\b/iu.test(params[0]) && /^socket\b/iu.test(params[1])
+}
+
+/**
+ * Prove that the HTTP and upgrade declarations are told apart, and that a real
+ * four-argument HTTP handler is still refused.
+ *
+ * The 0.3.0 false red was not a signature bug but a classification bug: the
+ * signature test was green on the HTTP list and red on the upgrade list. This
+ * self-test covers the pair, which neither earlier self-test did.
+ * @returns {string | null}
+ */
+function handlerClassificationSelfTest() {
+  const source = [
+    'handler: (req: IncomingMessage, res: ServerResponse, peer?: PeerScope) => void',
+    'handler: (req: IncomingMessage, socket: Duplex, head: Buffer, peer?: PeerScope) => void',
+  ].join('\n')
+  const lists = handlerParameterLists(source)
+  if (lists.length !== 2) return `classification: extracted ${lists.length} list(s), expected 2`
+  const http = lists.filter(isHttpHandlerList)
+  const upgrade = lists.filter(isUpgradeHandlerList)
+  if (http.length !== 1) return `classification: ${http.length} HTTP handler(s), expected 1`
+  if (upgrade.length !== 1) return `classification: ${upgrade.length} upgrade handler(s), expected 1`
+  if (http.filter((params) => params.length >= 4).length !== 0) {
+    return 'classification: the upgrade handler leaked into the HTTP drift set'
+  }
+  const drift = handlerParameterLists(
+    'handler: (req: IncomingMessage, res: ServerResponse, peer: PeerScope, extra: unknown) => void',
+  ).filter(isHttpHandlerList)
+  if (drift.filter((params) => params.length >= 4).length !== 1) {
+    return 'classification: a four-argument HTTP handler was not caught'
+  }
+  return null
+}
+
+/**
+ * The Host's admission entry point, in every declaration shape seen so far:
+ * `requestRejection` (≤0.2.2), `admit(request)` method shorthand (0.3.0), and
+ * `admit: (request) => ...` property form. The old regex required a second `(`
+ * after `admit(`/`admit:`, so the method shorthand read as "method missing".
+ */
+const CONNECTION_ADMISSION_PATTERN = /requestRejection\s*[:(]|\badmit\s*\(|\badmit\s*:\s*(?:async\s+)?\(/u
+
+/** Prove the admission pattern accepts declarations and refuses prose. */
+function connectionAdmissionSelfTest() {
+  const samples = [
+    ['method declaration', 'admit(request: ConnectionTrustRequest): PeerAdmission {', true],
+    ['property declaration', 'admit: (request: ConnectionTrustRequest) => PeerAdmission', true],
+    ['member call', 'const admitted = connection.admit(request)', true],
+    ['legacy member', 'if (this.requestRejection(req)) return', true],
+    ['prose only', '// a Host may admit the route before the handler', false],
+  ]
+  for (const [name, source, expected] of samples) {
+    if (CONNECTION_ADMISSION_PATTERN.test(source) !== expected) {
+      return `connection self-test (${name}): pattern answered ${!expected}, expected ${expected}`
+    }
+  }
+  return null
+}
+
+/**
+ * Replace comments (and optionally string bodies) with spaces, preserving every
+ * index.
+ *
+ * The root check must see CODE only: the JSDoc explaining the Cordis 4.2 trap
+ * legitimately contains the text `ctx?.root`, and a naive scan flagged the very
+ * comment that documents the fix. String bodies are masked for the READ scan
+ * (so a message that mentions `ctx.root` is not a read) but preserved for the
+ * SYMBOL scan, where `Symbol.for('cordis.root')` lives inside a literal.
+ * @param {string} source
+ * @param {boolean} [maskStrings]
+ * @returns {string}
+ */
+function maskCommentsAndStrings(source, maskStrings = true) {
+  const out = source.split('')
+  let state = 'code'
+  for (let index = 0; index < source.length; index += 1) {
+    const ch = source[index]
+    const next = source[index + 1]
+    if (state === 'code') {
+      if (ch === '/' && next === '/') { state = 'line'; out[index] = ' '; out[index + 1] = ' '; index += 1; continue }
+      if (ch === '/' && next === '*') { state = 'block'; out[index] = ' '; out[index + 1] = ' '; index += 1; continue }
+      if (ch === "'") { state = 'single'; continue }
+      if (ch === '"') { state = 'double'; continue }
+      if (ch === '`') { state = 'template'; continue }
+      continue
+    }
+    if (state === 'line') {
+      if (ch === '\n') state = 'code'
+      else out[index] = ' '
+      continue
+    }
+    if (state === 'block') {
+      if (ch === '*' && next === '/') { state = 'code'; out[index] = ' '; out[index + 1] = ' '; index += 1; continue }
+      if (ch !== '\n') out[index] = ' '
+      continue
+    }
+    // String/template body: optionally blank it, but keep the closing quote and escapes.
+    if (ch === '\\') {
+      if (maskStrings === true) {
+        out[index] = ' '
+        if (index + 1 < source.length) { out[index + 1] = ' '; index += 1 }
+      } else {
+        index += 1
+      }
+      continue
+    }
+    if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) {
+      state = 'code'
+      continue
+    }
+    if (maskStrings === true && ch !== '\n') out[index] = ' '
+  }
+  return out.join('')
+}
+
+/**
+ * Does the plugin's root-context read match the Host's Cordis generation?
+ *
+ * Cordis 4.1 exposes `ctx.root` as a plain property. Cordis 4.2 removed it: only
+ * `ctx[Symbol.for('cordis.root')]` exists, and reading `.root` THROWS
+ * (`cannot get property "root" without inject`), which aborts activation before
+ * a single route is registered. A source-only gate never saw that, so assert
+ * both the symbol fallback and a guarded legacy read.
+ * @param {string} source plugin entry source
+ * @param {string} cordisVersion installed or declared Cordis version
+ * @returns {string | null} a description of the drift, or null
+ */
+function rootAccessProblem(source, cordisVersion) {
+  const parts = String(cordisVersion ?? '').split('.').map((part) => Number.parseInt(part, 10))
+  const [major, minor] = parts
+  const needsSymbol = Number.isFinite(major) && Number.isFinite(minor) && (major > 4 || (major === 4 && minor >= 2))
+  if (!needsSymbol) return null
+  const code = maskCommentsAndStrings(source)
+  const reads = [...code.matchAll(/\bctx\s*\??\.\s*root\b/gu)]
+  // Reading `.root` at all is only safe when a catch covers it. The symbol string
+  // may exist in an unused helper; the unguarded CALL SITE is what aborts apply().
+  const guarded = [...code.matchAll(/\btry\s*\{/gu)].flatMap((match) => {
+    const open = match.index + match[0].lastIndexOf('{')
+    let depth = 0
+    for (let index = open; index < code.length; index += 1) {
+      if (code[index] === '{') depth += 1
+      else if (code[index] === '}') {
+        depth -= 1
+        if (depth === 0) return [[open + 1, index]]
+      }
+    }
+    return []
+  })
+  const unguarded = reads.filter((read) => !guarded.some(([start, end]) => read.index >= start && read.index < end))
+  if (unguarded.length > 0) return 'a ctx.root read is not inside try/catch'
+  // Keep string bodies here: the symbol's key is a literal.
+  const withStrings = maskCommentsAndStrings(source, false)
+  if (!/ctx\s*\??\.\s*\[\s*Symbol\.for\(['"]cordis\.root['"]\)\s*\]/u.test(withStrings)) {
+    return `cordis ${cordisVersion} needs ctx[Symbol.for("cordis.root")]`
+  }
+  return null
+}
+
+/** Prove the root assertion goes red for the 0.3.32 shape and green for the fix. */
+function rootAccessSelfTest() {
+  const broken = 'const root = ctx?.root'
+  const fixed = [
+    'try {',
+    '  const legacy = ctx?.root',
+    '} catch {}',
+    "try { const current = ctx?.[Symbol.for('cordis.root')] } catch {}",
+  ].join('\n')
+  // The real 0.3.33 regression in disguise: the helper exists, but the call site
+  // still reads the throwing property directly. A string-only check passed this.
+  const helperButUnguarded = [
+    'function rootOf(ctx) {',
+    '  try { const legacy = ctx?.root } catch {}',
+    "  try { return ctx?.[Symbol.for('cordis.root')] } catch {}",
+    '}',
+    'function slotFor(ctx) { const root = ctx?.root }',
+  ].join('\n')
+  const brokenVerdict = rootAccessProblem(broken, '4.2.0')
+  if (brokenVerdict === null) return 'root self-test: unguarded ctx.root passed on cordis 4.2'
+  const hiddenVerdict = rootAccessProblem(helperButUnguarded, '4.2.0')
+  if (hiddenVerdict === null) return 'root self-test: an unguarded call site passed behind a helper'
+  const fixedVerdict = rootAccessProblem(fixed, '4.2.0')
+  if (fixedVerdict !== null) return `root self-test: the fixed access failed (${fixedVerdict})`
+  const commented = `// never read ctx?.root in a comment\n${fixed}`
+  if (rootAccessProblem(commented, '4.2.0') !== null) return 'root self-test: a comment mentioning ctx.root was flagged'
+  const stringy = `const note = 'never read ctx?.root in a string'\n${fixed}`
+  if (rootAccessProblem(stringy, '4.2.0') !== null) return 'root self-test: a string mentioning ctx.root was flagged'
+  if (rootAccessProblem(broken, '4.1.0') !== null) return 'root self-test: cordis 4.1 was flagged'
+  if (rootAccessProblem(fixed, '4.2.0-alpha.2') !== null) return 'root self-test: prerelease 4.2 was not parsed'
+  return null
+}
+
+/**
  * Is this parameter list the `(req, res, peer?)` contract?
  *
  * Names may differ (`request`/`response`), because a rename is not drift; the
@@ -156,6 +365,7 @@ function handlerExtractorSelfTest() {
 const DECLARED_ASSERTIONS = [
   'host package.json is readable',
   'plugin engines.dsh admits the installed host',
+  'plugin root access matches the Host cordis generation',
   'webServer still supports kind "prefix"',
   'webServer handler keeps the (req, res, peer?) signature',
   'connection still exposes requestRejection or admit',
@@ -517,6 +727,34 @@ async function main() {
       record('plugin engines.dsh admits the installed host', satisfiesRange(hostVersion, engine), `${hostVersion} vs ${engine}`)
     }
 
+    // 1b. Cordis 4.2 removed `ctx.root`; an unguarded read THROWS and aborts the
+    //     whole Host half before a route exists. This is a runtime API, invisible
+    //     to every source-shape assertion below, so check it explicitly. Prefer
+    //     the installed package version; fall back to the Host's declared range.
+    const cordisPackage = await host.readFirst([`${hostPkg(host, 'cordis')}/package.json`])
+    let installedCordis = ''
+    try {
+      installedCordis = cordisPackage === null ? '' : String(JSON.parse(cordisPackage).version ?? '')
+    } catch {
+      installedCordis = ''
+    }
+    const declaredCordis = String(
+      hostPackage.dependencies?.['@deepseek-ai/cordis']
+        ?? hostPackage.peerDependencies?.['@deepseek-ai/cordis']
+        ?? '',
+    ).match(/(\d+)\.(\d+)/u)
+    const cordisVersion = installedCordis
+      || (declaredCordis === null ? '' : `${declaredCordis[1]}.${declaredCordis[2]}.0`)
+    const pluginEntry = await readFile(new URL('../lib/index.js', import.meta.url), 'utf8')
+    const rootSelfTest = rootAccessSelfTest()
+    const rootProblem = rootAccessProblem(pluginEntry, cordisVersion)
+    record(
+      'plugin root access matches the Host cordis generation',
+      rootSelfTest === null && rootProblem === null,
+      rootSelfTest
+        ?? `${cordisVersion === '' ? 'cordis version unknown' : `cordis ${cordisVersion}`}${rootProblem ? `: ${rootProblem}` : ''}`,
+    )
+
     // 2. `webServer.register({kind:'prefix'})` 鈥?the whole Host half hangs off
     //    this one call. `handler(req, res)` owns the response lifecycle.
     const webServer = await host.readFirst([`${hostPkg(host, 'dsh-host-webserver')}/src/index.ts`, `${hostPkg(host, 'dsh-host-webserver')}/lib/index.js`])
@@ -526,17 +764,21 @@ async function main() {
       record('webServer still supports kind "prefix"', /'exact'\s*\|\s*'prefix'|"exact"\s*\|\s*"prefix"|kind===\"prefix\"|kind:'prefix'/.test(webServer))
       // 0.2.3-alpha.2 passes the admitted Peer as an optional third argument
       // (`handler(req, res, peer?)`), so accepting only the two-argument form
-      // turned a healthy alpha Host into a false red.
+      // turned a healthy alpha Host into a false red. 0.3.0 added a SECOND
+      // `handler` property for WebSocket upgrades (`(req, socket, head, peer?)`);
+      // it is classified separately instead of being read as HTTP drift.
       const handlerLists = handlerParameterLists(webServer)
-      const accepted = handlerLists.filter(isHandlerSignature)
-      const widened = handlerLists.filter((params) => params.length >= 4)
-      const selfTest = handlerSignatureSelfTest() ?? handlerExtractorSelfTest()
+      const httpLists = handlerLists.filter(isHttpHandlerList)
+      const upgradeLists = handlerLists.filter(isUpgradeHandlerList)
+      const accepted = httpLists.filter(isHandlerSignature)
+      const widened = httpLists.filter((params) => params.length >= 4)
+      const selfTest = handlerSignatureSelfTest() ?? handlerExtractorSelfTest() ?? handlerClassificationSelfTest()
       record(
         'webServer handler keeps the (req, res, peer?) signature',
         selfTest === null && accepted.length > 0 && widened.length === 0,
         selfTest ?? (handlerLists.length === 0
           ? 'no handler(...) parameter list found'
-          : handlerLists.map((params) => `(${params.join(', ')})`).join(' | ')),
+          : `http ${httpLists.map((params) => `(${params.join(', ')})`).join(' | ') || 'none'}; upgrade ${upgradeLists.length} ignored`),
       )
     }
 
@@ -554,9 +796,11 @@ async function main() {
       // `\badmit\b` used to match the word inside prose and comments ("admit the
       // route before invoking the handler"), so a Host that removed the method
       // still passed. Require a member call or a declaration site instead.
+      const connectionSelfTest = connectionAdmissionSelfTest()
       record(
         'connection still exposes requestRejection or admit',
-        /requestRejection\s*[:(]|\.admit\s*\(|admit\s*[:(]\s*(?:async\s+)?\(/u.test(connection),
+        connectionSelfTest === null && CONNECTION_ADMISSION_PATTERN.test(connection),
+        connectionSelfTest ?? (CONNECTION_ADMISSION_PATTERN.test(connection) ? undefined : 'no requestRejection/admit declaration found'),
       )
     }
 

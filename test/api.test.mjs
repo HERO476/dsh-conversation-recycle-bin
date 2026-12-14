@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { normalizeConfig } from '../lib/core/config.js'
@@ -757,6 +757,8 @@ test('hard delete: a log being written by another instance is not moved', async 
   const home = await makeTempHome()
   try {
     const seeded = await seedSession(home, { sessionId: S1, cwd: 'D:\\Work' })
+    const logFile = join(seeded.dir, 'session.jsonl.zstd')
+    const before = await stat(logFile)
     // The grace window must be LONGER than the gap between seeding and the move.
     // `assertNoForeignWriter` returns early on `age >= grace` WITHOUT looking at
     // the second write, so a 120 ms window made this test a race: it passed
@@ -769,8 +771,15 @@ test('hard delete: a log being written by another instance is not moved', async 
       gateway: { findSessionDir: async () => seeded.dir },
       paths: resolveDataPaths(home.root),
       config: normalizeConfig({ foreignWriterGraceMs: 5_000 }).value,
-      // Simulate the second Host appending during the grace window.
-      delay: async () => { await writeFile(join(seeded.dir, 'session.jsonl.zstd'), Buffer.alloc(32, 3)) },
+      // Simulate the second Host writing during the grace window. The mtime is
+      // pinned back to the pre-write value on purpose: on filesystems with a
+      // coarse timestamp tick (FAT, some network mounts, virtiofs) the write and
+      // the seed can share one mtime, and the detector must still see the size
+      // change. Without this, the test flipped on those filesystems only.
+      delay: async () => {
+        await writeFile(logFile, Buffer.alloc(32, 3))
+        await utimes(logFile, before.atime, before.mtime)
+      },
       logger: { warn: (message) => warnings.push(String(message)) },
     })
     await assert.rejects(
@@ -2504,6 +2513,66 @@ test('boot: two app instances keep their own route slot', async () => {
     for (const cleanup of cleanupsA) cleanup()
     assert.equal(appA.routes.has(ROUTE_PREFIX), false, 'app A must release its own route')
     assert.equal(appB.routes.has(ROUTE_PREFIX), true, 'app A cleanup removed app B route')
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    await home.cleanup()
+  }
+})
+
+test('boot: a cordis 4.2 Context whose .root throws still registers the route', async () => {
+  // Cordis 4.2 removed the plain `root` property: the root Context is only
+  // reachable through `Symbol.for('cordis.root')`, and the Context proxy THROWS
+  // on any other unknown property read. `ctx?.root` does not swallow a throwing
+  // getter, so 0.3.32/0.3.33 aborted activation on DSH 0.3.0 with
+  // `cannot get property "root" without inject` and every API answered 404.
+  const home = await makeTempHome()
+  const savedHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home.root
+  try {
+    const { apply, ROUTE_PREFIX } = await import('../lib/index.js')
+    const makeServer = () => {
+      const routes = new Map()
+      return {
+        routes,
+        webServer: {
+          register({ kind, path, handler }) {
+            if (routes.has(path)) throw new Error(`webserver: duplicate ${kind} route "${path}"`)
+            routes.set(path, { kind, path, handler })
+            return () => { routes.delete(path) }
+          },
+        },
+      }
+    }
+
+    // 4.2 shape: legacy `.root` throws, the symbol carries the root Context.
+    const rooted = makeServer()
+    const symbolRoot = { name: 'cordis-4.2-root' }
+    const cleanups = []
+    const ctx = {
+      get root() { throw new Error('cannot get property "root" without inject') },
+      on: () => () => {},
+      effect: (fn) => { cleanups.push(fn()) },
+      webServer: rooted.webServer,
+      get: () => undefined,
+    }
+    Object.defineProperty(ctx, Symbol.for('cordis.root'), { value: symbolRoot, enumerable: false })
+    apply(ctx, {})
+    assert.equal(rooted.routes.has(ROUTE_PREFIX), true, 'a 4.2 Context must still mount the route')
+    for (const cleanup of cleanups) cleanup()
+
+    // A Context that exposes NEITHER root shape must not throw either; it falls
+    // back to the process-wide slot exactly like a pre-4.0 fixture.
+    const bare = makeServer()
+    const bareCtx = {
+      get root() { throw new Error('cannot get property "root" without inject') },
+      on: () => () => {},
+      effect: (fn) => { fn() },
+      webServer: bare.webServer,
+      get: () => undefined,
+    }
+    apply(bareCtx, {})
+    assert.equal(bare.routes.has(ROUTE_PREFIX), true, 'a root-less Context must fall back, not crash')
   } finally {
     if (savedHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = savedHome
