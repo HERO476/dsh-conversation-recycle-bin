@@ -3,6 +3,80 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.36] — 2026-12-14
+
+在 registry 上已有 `0.3.34` / `0.3.35` 的前提下发布的增量版：本版**以 `0.3.35` 为基线**，只补它没有的两类运行时缺陷（投影诊断、外部写入检测），以及一条能发现 Cordis 4.2 `ctx.root` 问题的静态门禁；`0.3.34` 的 root 修复、宿主契约工具修复、`0.3.35` 的打包清单修复全部保留，不回退。基线：`npm test` 15 文件 / **313 例**（+2）、`npm run check` 通过、`npm run check:host-api` **22/22**（0.3.0-rc.1）、`npm run check:host-mount` 通过、`check:host-runtime` **7/7**（0.3.0-rc.1）。
+
+### Fixed
+
+- **没有投影检查点的会话被记成 `malformed`（中低，双载体，0.3.33 遗留）**：`readJsonFile()` 对 ENOENT 返回 `undefined`，而 `readSessionProjection()` 只把「抛出的 ENOENT」当作缺失，于是新建/导入/缓存已清空的会话每发生一次 list 重建就让 `projection.malformed` +1；`/state` 报「格式损坏」，`check:host-runtime` 第 7 项在健康 Host 上变红，真正的格式漂移被噪声掩盖。现在先判 `document === undefined` 并计入新增的 `projection.absent`；`readTitles()` 同样把缺失的 `session_projcache.json` 记为 `legacyTitles: 'absent'` 而不是 `no-version`。实测一个无检查点的会话得到 `absent 1 / malformed 0 / legacyTitles absent`，运行态 7/7。
+- **外部写入检测只认 mtime 严格递增（低，数据安全边界；双载体）**：`assertNoForeignWriter()` 用 `second > first` 判断另一个 Host 是否仍在写日志。FAT、部分网络盘与 virtiofs 的时间戳粒度可达 2 s / 4 ms，同一刻度内的真实追加会被漏检并把正在写的日志搬走。现在 `latestWrite()` 返回 `{ mtimeMs, bytes }`，**mtime 前进或总字节数变化**任一成立即拒绝移动；错误详情仍带 `lastWriteAt`。测试用 `utimes` 把 mtime 钉回原值后写入，专门验证 size 信号，消除了在粗粒度文件系统上的抖动。
+- **静态门禁看不到 `ctx.root`（中，验收工具）**：`0.3.34` 已把运行时 `rootOf()` 改为优先读 `Symbol.for('cordis.root')` 并兜底 `ctx.root`，但 `verify-host-api` 没有任何断言覆盖这条路径——同一个回归再出现仍会全绿。新增 `plugin root access matches the Host cordis generation`：当 Host 的 Cordis ≥ 4.2 时，要求插件源码存在真实的 `ctx[Symbol.for('cordis.root')]` 访问，且每一处 `ctx.root` 读取都在 `try/catch` 内；注释与字符串里的 `ctx.root` 不计入（带掩码扫描），并用「helper 存在但调用点裸读」的样本自证会变红。断言数 21 → 22，`host-contract.snapshot.json` 同步。
+- **真实 Host 挂载没有自动化冒烟（中，验收工具）**：新增 `scripts/verify-host-mount.mjs` 与 `test/mount-smoke.test.mjs`：临时写 web profile、把插件挂成 bundle、隔离 `DSH_HOME`、`--no-open --port 0` 启动真实 Host，断言启动日志没有 “did not activate” 且 `/conversation-recycle-bin/api/state` 返回 200。它不进默认 CI（需要安装 Host，0.3.0 还要求 Node ^24.22.3），通过 `npm run check:host-mount -- --host=<dsh 包目录>` 或 `DSH_MOUNT_HOST` / `DSH_MOUNT_NODE` 启用。把 `slotFor` 改回裸 `ctx.root` 后该冒烟会红（`1 entry did not activate` + `/state` 404），证明它确实能抓住 0.3.32 那类回归。
+- **测试清理在 virtiofs 上偶发 EAGAIN（低，仅测试）**：`fs.rm` 的 `maxRetries` 只覆盖 EBUSY/ENOTEMPTY/EPERM 等，容器文件系统会把 `rmdir` 的瞬时 `EAGAIN` 直接抛出，导致 `api.test.mjs` 偶发红。`makeTempHome().cleanup()` 现在对 `EAGAIN` 做最多 8 次退避重试。
+
+### Tests
+
+- 新增 1 例：`gateway: a session without a projection checkpoint is absent, not malformed`；扩写 1 例（v7 标题用例增加 `legacyTitles/absent/malformed` 断言）。
+- 新增 `test/mount-smoke.test.mjs`（1 例，默认 SKIP，真实 Host 下执行）；测试文件 14 → 15，用例 311 → 313。
+
+### Verified on 0.3.0-rc.1
+
+- `npm run check:host-api --host=<dsh 0.3.0-rc.1> --snapshot=host-contract.snapshot.json`：22/22，`plugin root access` 读到 `cordis 4.2.0` 并通过；把调用点改回裸 `ctx.root` 后该项变红。
+- `npm run check:host-mount --host=<dsh 0.3.0-rc.1> --node=<node 24.22.3>`：激活与 `/state` 两项通过。
+- 隔离网页 Host（同一 0.3.0-rc.1）：`check:host-runtime` 7/7（`absent 1`）；软删 → 回收站 → 恢复 → 回列表、硬删 → 回收站 → 彻底删除 → 回收站清空，12/12 步通过。
+- `npm test` 连续 3 次 15/15 文件通过。
+
+### Not verified in this release
+
+- 桌面端 Electron 真机 E2E 未执行（沙箱为 Linux）；桌面正式版同为 `0.3.0-rc.1`、同一 Cordis 4.2 与 Host 运行时，P0 的运行时修复已在 `0.3.34` 发布并被本版保留，但本版新增的挂载冒烟只在 npm 网页 Host 上跑过。
+- 双 Host 共享 `DSH_HOME` 的并发写入仍属静态推断；本版只把检测信号从 mtime 扩到 size，未新增并发载体实测。
+
+## [0.3.35] — 2026-12-13
+
+修 `0.3.34` 的**发布物缺陷**：安装后的包跑不了 `npm test`。
+
+### Fixed
+
+- **`host-contract.snapshot.json` 没有进 tarball（中，发布物）**：`0.3.34` 新增的 `test/host-probe.test.mjs` 会读这个快照（断言「快照的 Host 线在 `REGRESSION_TESTED_HOST_LINES` 内」），但 `package.json#files` 从来没列过它——本地仓库里有、`npm pack` 出去就没有。后果是从 registry 装下来后 `node test/host-probe.test.mjs` 直接 `ENOENT`，进而 `npm test` 红，而本地全绿，属于「发布物与仓库不一致」这一类最难自查的缺陷。已把 `host-contract.snapshot.json` 加进 `files`，并在解包后的 tarball 里跑完整套件验证。
+
+### Not verified in this release
+
+- 上一版 `0.3.34` 的代码内容没有问题（release 说明、CHANGELOG、AUDIT 与 `0.3.34` 的可执行部分全部有效），缺的只是发布清单里的一行；`0.3.34` 仍在 registry 上，未撤回。
+
+## [0.3.34] — 2026-12-13
+
+对**最新版桌面端 / 网页端**（`@deepseek-ai/dsh-desktop` 与 `@deepseek-ai/dsh` 均为 **0.3.0-rc.1**，Windows stable feed 与 npm `next` 一致）复查后的落地。基线：`npm test` **14 文件 / 311 例**（+10）、`npm run check` 30 文件语法 + manifest 9/9、`npm run check:host-api` **21/21**（0.3.0-rc.1）。
+
+0.3.0-rc.1 对插件是**兼容**的：Host 契约 21 项全绿，隔离网页 Host 上 `preview → 软删 → 回收站 → 恢复`、`硬删 → confirm → purge`、审计、`/sessions` 与 v7 projection checkpoint 的标题解析全部实测通过，客户端组合 bundle 在 Host 上返回 200（3.8 MB）；headless Edge + CDP 的真实 DOM 里，会话行菜单确实渲染出 `删除对话…`，面板与确认删除也走通。本版修的是**复查工具自己**的假红，以及一处只在下一版 Host 才会显形的真实缺陷。
+
+### Fixed
+
+- **Cordis ≥ 4 的 root Context 只在符号上，读 `ctx.root` 会抛（高，阻断；0.3.0-rc.1 上必炸）**：`slotFor()` 用 `ctx?.root` 给路由槽/归档钩子槽分主。Cordis **4.2.0**（0.3.0-rc.1 内置）的 Context Proxy 对任何未 `inject` 的普通属性抛 `cannot get property "root" without inject`，而 `apply()` 在 `ctx.effect()` 里调它——异常发生在 `webServer.register()` **之前**，插件报「registered」都没机会打，表现为「装了但没有任何路由」。现在 `rootOf(ctx)` 先读 `Symbol.for('cordis.root')`（Cordis ≥4 的公开位置），再把旧 Host 的 `ctx.root` 作为兜底，两次读取都在 `try` 里，未知形状退化为 process-wide 槽而不是让 `apply` 失败。新增 1 例（`boot: a cordis >= 4 context publishes its root behind a symbol, not \`ctx.root\``）用带 guard 的 Proxy 复现该 trap：先断言 fixture 本身会抛 `without inject`，再断言两个 app 各自注册路由、A 的清理不影响 B。**这条改动在本轮审计开始前已在工作区**，本轮确认它就是 0.3.0-rc.1 上「插件能挂载」的原因，并随本版一起发布。
+- **`verify-host-api` 把 0.3.0 的 WebSocket-upgrade handler 当成 HTTP 契约漂移（中，验收工具；双载体）**：0.3.0 新增 `WebUpgradeRoute.handler(req, socket, head, peer?)`——**四**个参数，与 `WebRoute.handler(req, res, peer?)` 同文件声明。抽取器扫全文件，于是健康的 0.3.0 被判 `FAIL webServer handler keeps the (req, res, peer?) signature`，21 项里红 1 项、退出码 1。现在断言**限定在 `WebRoute` 声明体内**（新增 `handlerParameterListsInType()`，带花括号配平，能穿透成员里的嵌套字面量），只有找不到该声明时才回退全文扫描，并在回退时用 `isUpgradeSignature()` 按形状（第二参 `socket` + 第三参 `head`）排除 upgrade 路由。新增 `handlerTypeScopeSelfTest()` 用「升级路由在后」「成员嵌套花括号」两种样本自证，并断言类型不存在时返回空。
+- **`verify-host-api` 不认 `admit` 的方法简写声明（中，验收工具；双载体）**：0.3.0 的 `RpcHost.admit(request: ConnectionTrustRequest): PeerAdmission {` 既没有点号也没有冒号，而旧正则 `admit\s*[:(]\s*(?:async\s+)?\(` 让 `[:(]` 先吃掉 `(`、再要求第二个 `(`——与 0.3.33 修掉的 handler 抽取器是同一个缺陷。现在谓词抽成 `connectionAdmissionProbe()`，接受 `admit(` / `admit: (` / `.admit(` / `requestRejection(` / `requestRejection:`，并用 `(?<![\w$.])` 保持「注释里的 prose 不算证据」这一约束；新增 `connectionAdmissionSelfTest()` 以 7 个样本（含 prose、含 `readmission(`）自证。
+- **回归测试线被写死成 `0.2`（低，诊断信息；双载体）**：`engines.dsh` 是开区间（写死上界会让 Host 直接抛错不加载），而警告逻辑硬编码 `hostLine !== '0.2'`，于是刚验过的 0.3.0-rc.1 被通报成「不在回归测试线内」——真出现漂移时反而看不出差别。改为 `REGRESSION_TESTED_HOST_LINES = ['0.2', '0.3']`：加线就是一次关于测试的声明，必须和产生它的那次运行一起加。
+- **`host-contract.snapshot.json` 的 `hostVersion` 停在 `0.2.2-rc.5`（低，验收工具）**：快照里记的是两版之前的 Host。已用 `--write-snapshot` 重新生成，21 条断言名单不变、`hostVersion` 为 `0.3.0-rc.1`，`--snapshot` 自校验通过。
+- **`readSessionLogCwd` 把日志世代写死成 `v4`（中，双载体；本轮不显形，下一版显形）**：排序谓词是 `name.includes('v4') ? 0 : name.endsWith('.zstd') ? 1 : 2`。会话目录里同时留着迁移前旧代 `.vN` 日志是 Host 格式迁移的正常产物，而崩溃恢复正是靠这个首行 `cwd` 决定日志该搬回哪个目录——一旦 Host 升到 `.v5`，旧 `.v4` 会排在它前面，恢复会把对话放回**旧目录**且不报错。现在按 `session.v<N>.jsonl` 解析出的**数字**降序，同代再让 `.zstd` 优先。
+
+### Tests
+
+- 新增 `test/session-log-generation.test.mjs`（4 例）：高世代压过旧世代、世代优先于压缩后缀、无版本号排最后、`cwd` 缺失的 header 被跳过。
+- 新增 `test/host-probe.test.mjs`（5 例）：静态断言探测脚本声明了 `REGRESSION_TESTED_HOST_LINES`、快照的 Host 线在该列表内、警告键在该列表上而不是字面量、handler 断言限定 `WebRoute`、admission 谓词接受裸声明站点。
+- 新增 `test/api.test.mjs` 的 Cordis 4 root-symbol 用例（1 例，见上）。
+- 合计 301 → **311** 例（+10），14 个测试文件。
+
+### Verified on 0.3.0-rc.1
+
+- 桌面端（`resources/app.asar`，`@deepseek-ai/dsh-desktop-runtime 0.3.0-rc.1`）：`check:host-api` 21/21；插件在 `profiles/desktop` 仍以 junction 挂载，Host 端口上 `/conversation-recycle-bin/api/*` 返回 401（已注册，被认证层挡住）、未知路径 404。
+- 网页端（隔离 `DSH_HOME` + `dsh web --port 18183`，同一 0.3.0-rc.1）：`verify-host-contract` 6/6；软删/恢复/硬删/purge 全链路 200，审计写入 `delete/restore/delete`；`/sessions` 正确解出 v7 checkpoint 里的中文标题「申请收录dsh指令记忆插件」；v4 `.jsonl.zstd` 首行 `cwd` 可读；客户端 bundle 200。
+- **网页端 DOM 级（headless Edge 159 + CDP，本轮补齐）**：首启引导 → 展开工作区 → 真实指针悬停会话行 → 点 `会话"…"的操作` → 菜单里出现 `role="menuitem"` 的 **`删除对话…`** → 面板显示 `删除这个对话？`/`移入回收站（推荐）`/记忆开关 → 点 `删除` 后提示 `已删除 1 个对话；移入回收站的记忆条目 0 条。`，行消失，回读 `/trash` 与 `/audit`（`delete:web-ui`）一致。合成 `mouseover` 派发**不**触发行内按钮，必须用 `Input.dispatchMouseEvent`。
+
+### Not verified in this release
+
+- **桌面端带 cookie 的 E2E 与三处 UI 入口未驱动**：只证明了前缀已注册、Host 契约与运行态在同一 runtime 上成立；Electron 壳的 launch URL 不对外泄漏凭据。Tabbit CLI 报 `CLI_REGISTRATION_UNAVAILABLE`（需重启浏览器刷新注册），CUA 对 Electron 窗口的 `getWindows()` 两次各 60–120 s 未返回，进程命令行没有 `--remote-debugging-port`（加它须重启应用）。桌面端余下差异只有 Electron 壳的 cookie 注入与窗口渲染，客户端代码与 Host 与网页端同一份。
+- **`0.2.3-alpha.*` 上的行为未重测**：`admit` 回退分支有 5 例单元测试（fake connection），缺的是真实 alpha 载体上的一次运行；0.3.0-rc.1 只给了 `connectionFence=true` 的运行态读数。
+
 ## [0.3.33] — 2026-12-11
 
 对 v0.3.30 / v0.3.31 / v0.3.32 三版做桌面端 + 网页端复查后的落地。**复查结论：0.3.32 的修复本身引入了 1 条回归、留下 2 个洞、带来 3 处新风险**，本版收口。基线：`npm test` 12 文件 / **301 例**（+7）、`npm run check` 30 文件语法 + manifest 9/9、`npm run check:host-api` **21/21**（rc.5）。

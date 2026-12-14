@@ -42,6 +42,7 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 | `AUDIT-2026-10-29-desktop-web.md` | 2026-10-29 | 桌面端 / 网页端 | 归档 |
 | `AUDIT-2026-11-30-desktop-web.md` | 2026-11-30 | rc.5 桌面端 + 隔离 rc.5 网页端 | 复查 0.3.29 / 修复 0.3.30 |
 | `AUDIT-2026-12-02-desktop-web.md` | 2026-12-02 | rc.5 桌面端 / rc.5 网页端 / 0.2.3-alpha.3 网页端 / alpha.2 桌面壳静态比对 | 发现并修复 B1/B2（0.3.31） |
+| `AUDIT-2026-12-13-desktop-web.md` | 2026-12-13 | 0.3.0-rc.1 桌面端 / 0.3.0-rc.1 隔离网页端全生命周期 | 发现并修复 B1–B5（0.3.34） |
 
 ## 2026-11-14 这一轮的口径
 
@@ -81,3 +82,17 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
   “有连接层”误判为“无连接层”，除 `/state` 外全部 401（B1，阻断）；alpha.2 桌面壳同一断点。
 - 自检工具 `verify-host-api` 不认 handler 的可选 `peer` 参数，在 alpha.3 上假红（B2）。
 - 已在 `0.3.31` 修复 B1/B2 并补 3 例回归测试；复验见 `AUDIT-2026-12-02-desktop-web.md` 第 8 节。
+
+## 2026-12-13 这一轮的口径
+
+- 基线：官方 stable feed、本机桌面端（`resources/app.asar`）与 npm `next` 三方**同为
+  `0.3.0-rc.1`**；npm `latest` 仍是 `0.2.2-rc.5`，两个 tag 分裂的状态未变。
+- 网页端用 `test/.tmp/host030` 里新装的 0.3.0-rc.1 在隔离 `DSH_HOME` 起 `dsh web`，
+  junction 挂载插件后跑全生命周期；`profiles/web` 里那份 `0.2.2-alpha.2` 不作为基线。
+- 结果：0.3.0-rc.1 对插件**兼容**（host-api 21/21、运行态 6/6、软删/恢复/硬删/purge/
+  审计/sessions/v7 checkpoint 标题/客户端 bundle，外加 headless Edge + CDP 的 DOM 级
+  「删除对话…」菜单与确认删除全部通过）。本轮 4 个发现都在复查工具里（两个是同一个
+  `[:(]` 正则缺陷的两种表现），1 个是运行时的日志世代写死（`.v5` 才显形）。
+  已在 `0.3.34` 修复并补 9 例回归测试（301 → 311）。详见 `AUDIT-2026-12-13-desktop-web.md`。
+- 桌面端 UI 仍未取 DOM：CUA 对 Electron 窗口 `getWindows()` 两次超时，进程无
+  `--remote-debugging-port`，加它要重启应用。

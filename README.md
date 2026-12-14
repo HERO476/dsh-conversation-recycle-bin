@@ -289,7 +289,7 @@ dsh-conversation-recycle-bin/
 │     ├─ auto-archive-store.js   # <dataDir>/auto-archive.json（三态状态，原子写）
 │     ├─ archive-hook.js         # 订阅 workspace/session-archived|unarchiving（同步、不外抛）
 │     └─ api.js                 # 同源 HTTP API、确认 token、限流
-└─ test/                        # 304 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟 + 真实 Host 挂载冒烟（按需运行）
+└─ test/                        # 313 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟 + 日志世代择优 + Host 契约探针自检 + 真实 Host 挂载冒烟（按需运行）
 ```
 
 ---
@@ -298,7 +298,7 @@ dsh-conversation-recycle-bin/
 
 ```powershell
 cd D:\Users\34332\AI\dsh-conversation-recycle-bin
-npm test                     # 依次跑 test/*.test.mjs（13 个文件、304 个用例）；任一失败仍会跑完全部再汇总
+npm test                     # 依次跑 test/*.test.mjs（15 个文件、313 个用例）；任一失败仍会跑完全部再汇总
 npm run check                # 语法 + manifest
 npm run check:host-api       # 静态契约：本机所装的 dsh 是否仍与插件的用法一致（含归档事件、Cordis root 访问；不需要 Host 在跑，也不需要会话）
 npm run check:host-mount -- --host=<dsh 包目录> [--node=<Node 24>]   # 真实挂载：隔离 DSH_HOME 起一个 Host，断言无 "did not activate" 且 /state 返回 200
@@ -343,7 +343,7 @@ npm run check:host-runtime -- --launch=<桌面端 Host 启动 URL>   # 运行态
 14. **`requireSameOrigin` 在桌面端不构成防护。** 桌面壳的 `forwardWebRequest` 会删掉 `origin` / `sec-fetch-site` 再转发，插件对「没有 Origin」的请求按放行处理（插件自己的注释也写了这点）。桌面端的真实边界是 DSH `connection` 层；`requireSameOrigin` 只在 Web 端有意义。
 15. **跨插件写索引的冲突会被报出来，而不是被吞掉。** 勾选「一并删除关联记忆」时，插件会把节点从 `md_cg` 的 `_index.json` 里摘掉、写回、再读一遍确认；如果并发的 `md_cg` 把节点写了回来，删除会以 `E_MEMORY_CONFLICT`（可重试）失败而不是宣称成功。它是 `retryable: true` 的普通拒绝——重试即可。
 16. **本机宿主树被第三方工具动过，结论按 stock 宿主判定。** `resources\app.reapply-failed-20261119` 是一次失败的 reapply（内容仍是 rc.5），`.dsh/dsh-purge/unpacked-asar.json` 的记账还停在 rc.3 的尺寸，但当前 `app.asar` 内部 `.dshpurge.bak` 计数为 0（未打补丁）。所以「rc.5 上成立」指的是宿主原件的行为；干净安装上再复验一次仍然值得做。
-17. `engines.dsh` 的上界已放宽到 `<0.4.0-0`（旧值 `<0.3.0-0` 会让 0.3.0 的宿主直接**拒绝加载**插件）。代价是区间覆盖了本版本未回归验证的宿主线：`check:host-api` 在非 0.2.x 宿主上会打印 `WARN`，发布前应在该宿主上跑完整套件与一次真实删除。
+17. `engines.dsh` 的上界已放宽到 `<0.4.0-0`（旧值 `<0.3.0-0` 会让 0.3.0 的宿主直接**拒绝加载**插件）。代价是区间覆盖了本版本未回归验证的宿主线：`check:host-api` 在 `0.2` / `0.3` 之外的宿主上会打印 `WARN`，发布前应在该宿主上跑完整套件与一次真实删除。
 
 ---
 
@@ -427,7 +427,7 @@ node -e "console.log('b64:' + Buffer.from('your-feedback@example.com','utf8').to
 cd D:\Users\34332\AI\dsh-conversation-recycle-bin
 npm run check                      # 语法 + manifest（含 feedback.js）
 node test/feedback.test.mjs        # 20 个反馈用例
-npm test                           # 全量 304 个用例
+npm test                           # 全量 313 个用例
 
 # 端到端：用本机收件桩观察真实投递路径，不外发邮件
 $env:DSH_CRB_MAIL_API_URL   = 'http://127.0.0.1:9099/emails'

@@ -79,78 +79,111 @@ function handlerParameterLists(source) {
 }
 
 /**
- * Classify one extracted parameter list by its SECOND parameter.
+ * The `handler` parameter list declared INSIDE one named type or interface.
  *
- * 0.3.0 declares two different `handler` properties in the same package: an HTTP
- * route `(req, res, peer?)` and a WebSocket upgrade `(req, socket, head, peer?)`.
- * The extractor cannot tell them apart by name, but the second parameter can:
- * `res`/`response` is HTTP, `socket` is an upgrade. Treating the upgrade's four
- * parameters as HTTP handler drift turned a healthy 0.3.0 Host red.
+ * Host 0.3.0 added `WebUpgradeRoute.handler(req, socket, head, peer?)` — a four
+ * argument WebSocket-upgrade handler beside the three argument HTTP one. The
+ * whole-file scan above then answered "the handler signature widened", which is
+ * a false red: the HTTP route contract the plugin actually uses was untouched,
+ * and a different route kind had grown a different arity. Anchor the assertion
+ * on the `WebRoute` member and keep the whole-file scan as the fallback for
+ * builds that declare the route inline.
+ *
+ * @param {string} source
+ * @param {string} typeName e.g. `WebRoute`
+ * @returns {string[][]} parameter lists found inside that declaration only
+ */
+function handlerParameterListsInType(source, typeName) {
+  const pattern = new RegExp(
+    `(?:export\\s+)?(?:declare\\s+)?(?:interface\\s+${typeName}\\b|type\\s+${typeName}\\s*=)`,
+    'u',
+  )
+  const match = pattern.exec(source)
+  if (match === null) return []
+  // Walk to the first `{` that opens the declaration body, then to its closing
+  // brace while tracking nesting: a type literal nests braces inside members
+  // (`Config: z<{ … }>`, callbacks), and stopping at the first `}` would read
+  // only the first member.
+  const open = source.indexOf('{', match.index + match[0].length)
+  if (open === -1) return []
+  let depth = 0
+  let close = -1
+  for (let index = open; index < source.length; index += 1) {
+    const ch = source[index]
+    if (ch === '{') depth += 1
+    else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) {
+        close = index
+        break
+      }
+    }
+  }
+  if (close === -1) return []
+  return handlerParameterLists(source.slice(open, close + 1))
+}
+
+/**
+ * Is this parameter list the WebSocket-upgrade shape (`(req, socket, head, peer?)`)?
+ *
+ * Used only by the whole-file fallback, where upgrade and HTTP handlers sit in
+ * the same text. Naming the shape beats counting arguments: an upgrade handler
+ * that legitimately carries four parameters must not read as HTTP drift.
  * @param {string[]} params
  * @returns {boolean}
  */
-function isHttpHandlerList(params) {
-  return params.length >= 2 && /^(?:req|request)\b/iu.test(params[0]) && /^(?:res|response)\b/iu.test(params[1])
-}
-
-/** @param {string[]} params */
-function isUpgradeHandlerList(params) {
-  return params.length >= 2 && /^(?:req|request)\b/iu.test(params[0]) && /^socket\b/iu.test(params[1])
+function isUpgradeSignature(params) {
+  if (!Array.isArray(params) || params.length < 3) return false
+  return /^(?:socket|sock)\b/iu.test(params[1] ?? '') && /^(?:head|buffer)\b/iu.test(params[2] ?? '')
 }
 
 /**
- * Prove that the HTTP and upgrade declarations are told apart, and that a real
- * four-argument HTTP handler is still refused.
+ * The Host lines this release was actually exercised on.
  *
- * The 0.3.0 false red was not a signature bug but a classification bug: the
- * signature test was green on the HTTP list and red on the upgrade list. This
- * self-test covers the pair, which neither earlier self-test did.
- * @returns {string | null}
+ * `engines.dsh` is an open range on purpose (a hard upper bound makes the Host
+ * throw instead of loading), so the probe has to say when the installed build is
+ * outside the set anyone ran. Adding a line here is a claim about testing, so it
+ * belongs next to the run that produced it, not in a version compare.
  */
-function handlerClassificationSelfTest() {
-  const source = [
-    'handler: (req: IncomingMessage, res: ServerResponse, peer?: PeerScope) => void',
-    'handler: (req: IncomingMessage, socket: Duplex, head: Buffer, peer?: PeerScope) => void',
-  ].join('\n')
-  const lists = handlerParameterLists(source)
-  if (lists.length !== 2) return `classification: extracted ${lists.length} list(s), expected 2`
-  const http = lists.filter(isHttpHandlerList)
-  const upgrade = lists.filter(isUpgradeHandlerList)
-  if (http.length !== 1) return `classification: ${http.length} HTTP handler(s), expected 1`
-  if (upgrade.length !== 1) return `classification: ${upgrade.length} upgrade handler(s), expected 1`
-  if (http.filter((params) => params.length >= 4).length !== 0) {
-    return 'classification: the upgrade handler leaked into the HTTP drift set'
-  }
-  const drift = handlerParameterLists(
-    'handler: (req: IncomingMessage, res: ServerResponse, peer: PeerScope, extra: unknown) => void',
-  ).filter(isHttpHandlerList)
-  if (drift.filter((params) => params.length >= 4).length !== 1) {
-    return 'classification: a four-argument HTTP handler was not caught'
-  }
-  return null
+const REGRESSION_TESTED_HOST_LINES = ['0.2', '0.3']
+
+/**
+ * Does this Host's connection package still expose an admission API?
+ *
+ * Two shapes have shipped: `requestRejection(req)` (through 0.2.2) and
+ * `admit(request)` (0.2.3+). Either keeps the plugin's fence working; BOTH
+ * missing means every mutation must be refused, which is why this is asserted
+ * against the Host source rather than discovered at request time.
+ *
+ * The match is deliberately narrow — a declaration site or a member call, never
+ * the bare word — because the prose in this package says "admit the route"
+ * constantly. It must still accept the method-shorthand declaration
+ * (`admit(request: X): PeerAdmission {`), which has no dot and no `:` before the
+ * parenthesis.
+ * @param {string} source
+ * @returns {boolean}
+ */
+function connectionAdmissionProbe(source) {
+  return /requestRejection\s*[:(]|\.admit\s*\(|(?<![\w$.])admit\s*(?::\s*)?\(/u.test(source)
 }
 
 /**
- * The Host's admission entry point, in every declaration shape seen so far:
- * `requestRejection` (≤0.2.2), `admit(request)` method shorthand (0.3.0), and
- * `admit: (request) => ...` property form. The old regex required a second `(`
- * after `admit(`/`admit:`, so the method shorthand read as "method missing".
+ * Prove the admission probe above can fail, and can see the shape 0.3.0 uses.
+ * @returns {string | null} a description of the failing sample, or `null`
  */
-const CONNECTION_ADMISSION_PATTERN = /requestRejection\s*[:(]|\badmit\s*\(|\badmit\s*:\s*(?:async\s+)?\(/u
-
-/** Prove the admission pattern accepts declarations and refuses prose. */
 function connectionAdmissionSelfTest() {
   const samples = [
-    ['method declaration', 'admit(request: ConnectionTrustRequest): PeerAdmission {', true],
-    ['property declaration', 'admit: (request: ConnectionTrustRequest) => PeerAdmission', true],
-    ['member call', 'const admitted = connection.admit(request)', true],
-    ['legacy member', 'if (this.requestRejection(req)) return', true],
-    ['prose only', '// a Host may admit the route before the handler', false],
+    ['method shorthand', 'admit(request: ConnectionTrustRequest): PeerAdmission {', true],
+    ['typed property', 'readonly admission: { admit: (request: X) => PeerAdmission }', true],
+    ['member call', 'return connection.admit(request)', true],
+    ['legacy', 'requestRejection(request: IncomingMessage): number | undefined', true],
+    ['legacy call', 'const status = connection.requestRejection(req)', true],
+    ['prose only', 'the connection layer will admit the route before calling the handler', false],
+    ['unrelated word', 'readmission(scope)', false],
   ]
   for (const [name, source, expected] of samples) {
-    if (CONNECTION_ADMISSION_PATTERN.test(source) !== expected) {
-      return `connection self-test (${name}): pattern answered ${!expected}, expected ${expected}`
-    }
+    const actual = connectionAdmissionProbe(source)
+    if (actual !== expected) return `self-test (${name}): answered ${actual}, expected ${expected}`
   }
   return null
 }
@@ -160,7 +193,7 @@ function connectionAdmissionSelfTest() {
  * index.
  *
  * The root check must see CODE only: the JSDoc explaining the Cordis 4.2 trap
- * legitimately contains the text `ctx?.root`, and a naive scan flagged the very
+ * legitimately contains the text `ctx.root`, and a naive scan flags the very
  * comment that documents the fix. String bodies are masked for the READ scan
  * (so a message that mentions `ctx.root` is not a read) but preserved for the
  * SYMBOL scan, where `Symbol.for('cordis.root')` lives inside a literal.
@@ -214,11 +247,11 @@ function maskCommentsAndStrings(source, maskStrings = true) {
 /**
  * Does the plugin's root-context read match the Host's Cordis generation?
  *
- * Cordis 4.1 exposes `ctx.root` as a plain property. Cordis 4.2 removed it: only
- * `ctx[Symbol.for('cordis.root')]` exists, and reading `.root` THROWS
- * (`cannot get property "root" without inject`), which aborts activation before
- * a single route is registered. A source-only gate never saw that, so assert
- * both the symbol fallback and a guarded legacy read.
+ * Cordis 4.2 removed the plain `root` property: only `Symbol.for('cordis.root')`
+ * exists, and reading `.root` THROWS (`cannot get property "root" without
+ * inject`), which aborts activation before a single route is registered. A
+ * source-shape gate never saw that, so assert both the symbol access and a
+ * guarded legacy read.
  * @param {string} source plugin entry source
  * @param {string} cordisVersion installed or declared Cordis version
  * @returns {string | null} a description of the drift, or null
@@ -230,8 +263,6 @@ function rootAccessProblem(source, cordisVersion) {
   if (!needsSymbol) return null
   const code = maskCommentsAndStrings(source)
   const reads = [...code.matchAll(/\bctx\s*\??\.\s*root\b/gu)]
-  // Reading `.root` at all is only safe when a catch covers it. The symbol string
-  // may exist in an unused helper; the unguarded CALL SITE is what aborts apply().
   const guarded = [...code.matchAll(/\btry\s*\{/gu)].flatMap((match) => {
     const open = match.index + match[0].lastIndexOf('{')
     let depth = 0
@@ -246,42 +277,46 @@ function rootAccessProblem(source, cordisVersion) {
   })
   const unguarded = reads.filter((read) => !guarded.some(([start, end]) => read.index >= start && read.index < end))
   if (unguarded.length > 0) return 'a ctx.root read is not inside try/catch'
-  // Keep string bodies here: the symbol's key is a literal.
+  // Accept both shapes the plugin has shipped: the symbol inline in the access,
+  // or a `const ROOT = Symbol.for('cordis.root')` used as `ctx[ROOT]`.
   const withStrings = maskCommentsAndStrings(source, false)
-  if (!/ctx\s*\??\.\s*\[\s*Symbol\.for\(['"]cordis\.root['"]\)\s*\]/u.test(withStrings)) {
+  const symbolConstant = withStrings.match(/const\s+([A-Za-z_$][\w$]*)\s*=\s*Symbol\.for\(['"]cordis\.root['"]\)/u)?.[1] ?? ''
+  const key = symbolConstant === '' ? "Symbol\\.for\\(['\"]cordis\\.root['\"]\\)" : `(?:Symbol\\.for\\(['\"]cordis\\.root['\"]\\)|${symbolConstant})`
+  if (!new RegExp(`ctx\\s*(?:\\?\\.)?\\s*\\[\\s*${key}\\s*\\]`, 'u').test(withStrings)) {
     return `cordis ${cordisVersion} needs ctx[Symbol.for("cordis.root")]`
   }
   return null
 }
 
-/** Prove the root assertion goes red for the 0.3.32 shape and green for the fix. */
+/** Prove the root assertion goes red for the pre-fix shape and green for the fix. */
 function rootAccessSelfTest() {
-  const broken = 'const root = ctx?.root'
+  const broken = 'const root = ctx.root'
   const fixed = [
+    "const ROOT_CONTEXT_SYMBOL = Symbol.for('cordis.root')",
     'try {',
-    '  const legacy = ctx?.root',
+    '  const root = ctx[ROOT_CONTEXT_SYMBOL]',
     '} catch {}',
-    "try { const current = ctx?.[Symbol.for('cordis.root')] } catch {}",
+    'try {',
+    '  const legacy = ctx.root',
+    '} catch {}',
   ].join('\n')
-  // The real 0.3.33 regression in disguise: the helper exists, but the call site
+  const inline = "try { const root = ctx?.[Symbol.for('cordis.root')] } catch {}"
+  // The regression in disguise: the symbol helper exists, but the call site
   // still reads the throwing property directly. A string-only check passed this.
   const helperButUnguarded = [
+    "const ROOT_CONTEXT_SYMBOL = Symbol.for('cordis.root')",
     'function rootOf(ctx) {',
-    '  try { const legacy = ctx?.root } catch {}',
-    "  try { return ctx?.[Symbol.for('cordis.root')] } catch {}",
+    '  try { return ctx[ROOT_CONTEXT_SYMBOL] } catch {}',
     '}',
-    'function slotFor(ctx) { const root = ctx?.root }',
+    'function slotFor(ctx) { const root = ctx.root }',
   ].join('\n')
-  const brokenVerdict = rootAccessProblem(broken, '4.2.0')
-  if (brokenVerdict === null) return 'root self-test: unguarded ctx.root passed on cordis 4.2'
-  const hiddenVerdict = rootAccessProblem(helperButUnguarded, '4.2.0')
-  if (hiddenVerdict === null) return 'root self-test: an unguarded call site passed behind a helper'
+  if (rootAccessProblem(broken, '4.2.0') === null) return 'root self-test: unguarded ctx.root passed on cordis 4.2'
+  if (rootAccessProblem(helperButUnguarded, '4.2.0') === null) return 'root self-test: an unguarded call site passed behind a helper'
   const fixedVerdict = rootAccessProblem(fixed, '4.2.0')
   if (fixedVerdict !== null) return `root self-test: the fixed access failed (${fixedVerdict})`
-  const commented = `// never read ctx?.root in a comment\n${fixed}`
+  if (rootAccessProblem(inline, '4.2.0') !== null) return 'root self-test: the inline symbol access was not recognised'
+  const commented = `// never read ctx.root in a comment\n${fixed}`
   if (rootAccessProblem(commented, '4.2.0') !== null) return 'root self-test: a comment mentioning ctx.root was flagged'
-  const stringy = `const note = 'never read ctx?.root in a string'\n${fixed}`
-  if (rootAccessProblem(stringy, '4.2.0') !== null) return 'root self-test: a string mentioning ctx.root was flagged'
   if (rootAccessProblem(broken, '4.1.0') !== null) return 'root self-test: cordis 4.1 was flagged'
   if (rootAccessProblem(fixed, '4.2.0-alpha.2') !== null) return 'root self-test: prerelease 4.2 was not parsed'
   return null
@@ -349,6 +384,58 @@ function handlerExtractorSelfTest() {
     const found = handlerParameterLists(source).length
     if (found !== expected) return `self-test (${name}): extracted ${found} list(s), expected ${expected}`
   }
+  return null
+}
+
+/**
+ * Prove the SCOPED extractor reads the HTTP route member and ignores the rest.
+ *
+ * Host 0.3.0 declares both `WebRoute.handler(req, res, peer?)` and
+ * `WebUpgradeRoute.handler(req, socket, head, peer?)` in one file. Reading the
+ * whole file reported the upgrade arity as HTTP drift; reading the `WebRoute`
+ * body must still see exactly one list, and must keep seeing it when members
+ * nest braces or when the declaration is a `type … = { … }` literal.
+ * @returns {string | null} a description of the failing sample, or `null`
+ */
+function handlerTypeScopeSelfTest() {
+  const samples = [
+    {
+      name: 'interface block ignores a later upgrade route',
+      source: [
+        'export interface WebRoute {',
+        '  kind: WebRouteKind',
+        '  handler: (req: IncomingMessage, res: ServerResponse, peer?: PeerScope) => void',
+        '}',
+        'export interface WebUpgradeRoute {',
+        '  handler: (req: IncomingMessage, socket: Duplex, head: Buffer, peer?: PeerScope) => void',
+        '}',
+      ].join('\n'),
+      expected: ['req: IncomingMessage', 'res: ServerResponse', 'peer?: PeerScope'],
+    },
+    {
+      name: 'nested braces stay inside the member',
+      source: [
+        'export type WebRoute = {',
+        '  options?: { a: string; b: { c: number } }',
+        '  handler: (req, res, peer) => void',
+        '}',
+        'export type WebUpgradeRoute = { handler: (req, socket, head, peer) => void }',
+      ].join('\n'),
+      expected: ['req', 'res', 'peer'],
+    },
+  ]
+  for (const sample of samples) {
+    const lists = handlerParameterListsInType(sample.source, 'WebRoute')
+    if (lists.length !== 1) return `self-test (${sample.name}): extracted ${lists.length} list(s), expected 1`
+    if (lists[0].join(',') !== sample.expected.join(',')) {
+      return `self-test (${sample.name}): got (${lists[0].join(', ')}), expected (${sample.expected.join(', ')})`
+    }
+  }
+  if (handlerParameterListsInType('export interface Other { handler: (req, res) => void }', 'WebRoute').length !== 0) {
+    return 'self-test (absent type): matched a declaration that does not exist'
+  }
+  if (isUpgradeSignature(['req', 'socket', 'head', 'peer']) !== true) return 'self-test: upgrade shape not recognised'
+  if (isUpgradeSignature(['req', 'res', 'peer']) !== false) return 'self-test: HTTP shape read as an upgrade'
   return null
 }
 
@@ -708,14 +795,16 @@ async function main() {
     const hostVersion = String(hostPackage.version ?? '')
     record('host package.json is readable', true, `${hostPackage.name ?? 'unknown'} ${hostVersion} (${host.label})`)
 
-    // `engines.dsh` no longer stops at 0.3.0: a hard upper bound made the Host
-    // REFUSE to load the plugin on an upgrade (a throw, not a warning), which is
-    // worse than a build this release was never run against. The trade is that
-    // the range now covers untested lines, so say so instead of implying
-    // support.
+    // `engines.dsh` no longer stops at a minor line: a hard upper bound made the
+    // Host REFUSE to load the plugin on an upgrade (a throw, not a warning),
+    // which is worse than a build this release was never run against. The trade
+    // is that the range now covers untested lines, so say so instead of implying
+    // support. The list below is the set of Host lines the release was actually
+    // exercised on — 0.2.x through 0.3.x — and a new line has to be added here
+    // deliberately, together with the run that justified it.
     const hostLine = hostVersion.split('.').slice(0, 2).join('.')
-    if (hostLine !== '0.2') {
-      console.log(`WARN  host ${hostVersion} is outside the regression-tested 0.2.x line: run the full suites and a real delete on this build before shipping.`)
+    if (REGRESSION_TESTED_HOST_LINES.includes(hostLine) !== true) {
+      console.log(`WARN  host ${hostVersion} is outside the regression-tested ${REGRESSION_TESTED_HOST_LINES.join(' / ')} line(s): run the full suites and a real delete on this build before shipping.`)
     }
 
     // 1. The declared engine must still admit the installed build. A wrong
@@ -764,21 +853,22 @@ async function main() {
       record('webServer still supports kind "prefix"', /'exact'\s*\|\s*'prefix'|"exact"\s*\|\s*"prefix"|kind===\"prefix\"|kind:'prefix'/.test(webServer))
       // 0.2.3-alpha.2 passes the admitted Peer as an optional third argument
       // (`handler(req, res, peer?)`), so accepting only the two-argument form
-      // turned a healthy alpha Host into a false red. 0.3.0 added a SECOND
-      // `handler` property for WebSocket upgrades (`(req, socket, head, peer?)`);
-      // it is classified separately instead of being read as HTTP drift.
-      const handlerLists = handlerParameterLists(webServer)
-      const httpLists = handlerLists.filter(isHttpHandlerList)
-      const upgradeLists = handlerLists.filter(isUpgradeHandlerList)
-      const accepted = httpLists.filter(isHandlerSignature)
-      const widened = httpLists.filter((params) => params.length >= 4)
-      const selfTest = handlerSignatureSelfTest() ?? handlerExtractorSelfTest() ?? handlerClassificationSelfTest()
+      // turned a healthy alpha Host into a false red. 0.3.0 then added a
+      // four-argument `WebUpgradeRoute.handler`, which the whole-file scan read
+      // as HTTP drift on a healthy build; scope the scan to `WebRoute` and fall
+      // back to the file only when that declaration is written inline.
+      const scopedLists = handlerParameterListsInType(webServer, 'WebRoute')
+      const handlerLists = scopedLists.length > 0 ? scopedLists : handlerParameterLists(webServer)
+      const accepted = handlerLists.filter(isHandlerSignature)
+      const widened = handlerLists.filter((params) => params.length >= 4 && isUpgradeSignature(params) !== true)
+      const selfTest = handlerSignatureSelfTest() ?? handlerExtractorSelfTest() ?? handlerTypeScopeSelfTest()
+      const scope = scopedLists.length > 0 ? 'WebRoute member' : 'whole file'
       record(
         'webServer handler keeps the (req, res, peer?) signature',
         selfTest === null && accepted.length > 0 && widened.length === 0,
         selfTest ?? (handlerLists.length === 0
           ? 'no handler(...) parameter list found'
-          : `http ${httpLists.map((params) => `(${params.join(', ')})`).join(' | ') || 'none'}; upgrade ${upgradeLists.length} ignored`),
+          : `${scope}: ${handlerLists.map((params) => `(${params.join(', ')})`).join(' | ')}`),
       )
     }
 
@@ -795,12 +885,16 @@ async function main() {
     } else {
       // `\badmit\b` used to match the word inside prose and comments ("admit the
       // route before invoking the handler"), so a Host that removed the method
-      // still passed. Require a member call or a declaration site instead.
-      const connectionSelfTest = connectionAdmissionSelfTest()
+      // still passed. Require a member call or a declaration site instead — and
+      // accept the METHOD-SHORTHAND declaration `admit(request: X): Y {`, which
+      // 0.3.0 uses. The previous pattern put the `(` inside the `[:(]` class and
+      // then demanded a second one, so that one shape answered "no admit" and a
+      // healthy Host went red (the same defect the handler extractor had).
+      const admissionSelfTest = connectionAdmissionSelfTest()
       record(
         'connection still exposes requestRejection or admit',
-        connectionSelfTest === null && CONNECTION_ADMISSION_PATTERN.test(connection),
-        connectionSelfTest ?? (CONNECTION_ADMISSION_PATTERN.test(connection) ? undefined : 'no requestRejection/admit declaration found'),
+        admissionSelfTest === null && connectionAdmissionProbe(connection),
+        admissionSelfTest ?? undefined,
       )
     }
 
