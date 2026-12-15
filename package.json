@@ -31,7 +31,6 @@
     "INSTALL.md",
     "CHANGELOG.md",
     "LICENSE",
-    "AUDIT-*.md",
     "scripts/",
     "test/*.mjs"
   ],

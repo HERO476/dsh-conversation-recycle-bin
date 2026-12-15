@@ -5,7 +5,7 @@ The format follows Keep a Changelog; the project uses Semantic Versioning.
 
 ## [0.3.36] — 2026-12-14
 
-在 registry 上已有 `0.3.34` / `0.3.35` 的前提下发布的增量版：本版**以 `0.3.35` 为基线**，只补它没有的两类运行时缺陷（投影诊断、外部写入检测），以及一条能发现 Cordis 4.2 `ctx.root` 问题的静态门禁；`0.3.34` 的 root 修复、宿主契约工具修复、`0.3.35` 的打包清单修复全部保留，不回退。基线：`npm test` 15 文件 / **313 例**（+2）、`npm run check` 通过、`npm run check:host-api` **22/22**（0.3.0-rc.1）、`npm run check:host-mount` 通过、`check:host-runtime` **7/7**（0.3.0-rc.1）。
+在 registry 上已有 `0.3.34` / `0.3.35` 的前提下发布的增量版：本版**以 `0.3.35` 为基线**，只补它没有的两类运行时缺陷（投影诊断、外部写入检测），以及一条能发现 Cordis 4.2 `ctx.root` 问题的静态门禁；`0.3.34` 的 root 修复、宿主契约工具修复、`0.3.35` 的打包清单修复全部保留，不回退。基线：`npm test` 15 文件 / **314 例**（+3）、`npm run check` 通过、`npm run check:host-api` **22/22**（0.3.0-rc.1）、`npm run check:host-mount` 通过、`check:host-runtime` **7/7**（0.3.0-rc.1）。
 
 ### Fixed
 
@@ -15,10 +15,15 @@ The format follows Keep a Changelog; the project uses Semantic Versioning.
 - **真实 Host 挂载没有自动化冒烟（中，验收工具）**：新增 `scripts/verify-host-mount.mjs` 与 `test/mount-smoke.test.mjs`：临时写 web profile、把插件挂成 bundle、隔离 `DSH_HOME`、`--no-open --port 0` 启动真实 Host，断言启动日志没有 “did not activate” 且 `/conversation-recycle-bin/api/state` 返回 200。它不进默认 CI（需要安装 Host，0.3.0 还要求 Node ^24.22.3），通过 `npm run check:host-mount -- --host=<dsh 包目录>` 或 `DSH_MOUNT_HOST` / `DSH_MOUNT_NODE` 启用。把 `slotFor` 改回裸 `ctx.root` 后该冒烟会红（`1 entry did not activate` + `/state` 404），证明它确实能抓住 0.3.32 那类回归。
 - **测试清理在 virtiofs 上偶发 EAGAIN（低，仅测试）**：`fs.rm` 的 `maxRetries` 只覆盖 EBUSY/ENOTEMPTY/EPERM 等，容器文件系统会把 `rmdir` 的瞬时 `EAGAIN` 直接抛出，导致 `api.test.mjs` 偶发红。`makeTempHome().cleanup()` 现在对 `EAGAIN` 做最多 8 次退避重试。
 
+### Packaging
+
+- **`AUDIT-*.md` 从发布包中排除（低，发布物；信息泄露面）**：`AUDIT-*.md` 是历史快照，正文含本机绝对路径（`D:\Users\…`）、账号名与端口，此前被 `files` 白名单一并打进 tarball。现在 `files` 中移除 `AUDIT-*.md`（仓库没有 `.npmignore`，`files` 就是权威 allowlist），`npm pack` 后 AUDIT 文件数为 0；仓库内仍保留这些快照。新增用例 `manifest: AUDIT snapshots stay out of the published tarball`，把 `coveredBy()` 抽成可复用判定，防止有人把它加回清单。
+
 ### Tests
 
 - 新增 1 例：`gateway: a session without a projection checkpoint is absent, not malformed`；扩写 1 例（v7 标题用例增加 `legacyTitles/absent/malformed` 断言）。
-- 新增 `test/mount-smoke.test.mjs`（1 例，默认 SKIP，真实 Host 下执行）；测试文件 14 → 15，用例 311 → 313。
+- 新增 1 例：`manifest: AUDIT snapshots stay out of the published tarball`（发布清单不得覆盖 `AUDIT-*.md`）。
+- 新增 `test/mount-smoke.test.mjs`（1 例，默认 SKIP，真实 Host 下执行）；测试文件 14 → 15，用例 311 → 314。
 
 ### Verified on 0.3.0-rc.1
 
