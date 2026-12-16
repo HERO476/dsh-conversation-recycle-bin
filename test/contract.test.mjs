@@ -78,6 +78,57 @@ test('gateway: the per-session projection (v7) supplies the title when the legac
     // Host 0.2.2+ no longer writes `storages/session_projcache.json`; before
     // this fallback every list row rendered untitled.
     assert.equal(rows[0].title, 'Projection title')
+    // Missing bulk table is reported as absent, not as an unversioned file.
+    assert.equal(gateway.diagnostics().legacyTitles, 'absent')
+    assert.equal(gateway.diagnostics().projection.absent, 0)
+    assert.equal(gateway.diagnostics().projection.malformed, 0)
+  })
+})
+
+test('gateway: a session without a projection checkpoint is absent, not malformed', async () => {
+  // A brand-new blank session, an imported log, or a cleared cache legitimately
+  // has no checkpoint yet. Counting that as "malformed" made `/state` report
+  // format damage and failed the runtime probe on a healthy Host.
+  await withFixture(7, async ({ paths, ctx }) => {
+    await rm(join(paths.storagesDir, 'session_projcache', 'sessions', `${SESSION_ID}.json`), { force: true })
+    const gateway = createSessionGateway({ ctx, paths, now: () => 1_700_000_000_350 })
+    const rows = await gateway.list()
+    assert.equal(rows[0].title, '')
+    const diagnostics = gateway.diagnostics()
+    assert.equal(diagnostics.projection.absent, 1)
+    assert.equal(diagnostics.projection.malformed, 0)
+    assert.equal(diagnostics.legacyTitles, 'absent')
+  })
+})
+
+test('gateway: inspecting one session does not inflate the list diagnostics', async () => {
+  // `/preview` and `/delete` call `inspect()` for every selected session. That
+  // single-session read used to bump the same counters `buildList()` publishes,
+  // so a healthy Host reported e.g. `absent: 4` out of `total: 3` after a few
+  // previews of a checkpoint-less conversation. The counters describe the LAST
+  // LIST BUILD; an inspection is a read and must leave them untouched.
+  await withFixture(7, async ({ paths, ctx }) => {
+    const checkpoint = join(paths.storagesDir, 'session_projcache', 'sessions', `${SESSION_ID}.json`)
+    await rm(checkpoint, { force: true })
+    const gateway = createSessionGateway({ ctx, paths, now: () => 1_700_000_000_000 })
+    await gateway.list()
+    const absentBaseline = gateway.diagnostics()
+    assert.deepEqual(absentBaseline.projection, { total: 1, absent: 1, foreignVersion: 0, malformed: 0, unreadable: 0 })
+    assert.equal((await gateway.inspect(SESSION_ID)).title, '')
+    assert.deepEqual(gateway.diagnostics(), absentBaseline)
+
+    // Same invariant for the other failure counters, e.g. a bumped version.
+    await writeFile(checkpoint, JSON.stringify({
+      version: 8,
+      record: { rows: { title: { val: 'Projection title' }, sessionListMetadata: { val: { blank: false } } } },
+    }), 'utf8')
+    gateway.invalidate()
+    await gateway.list()
+    const foreignBaseline = gateway.diagnostics()
+    assert.equal(foreignBaseline.projection.foreignVersion, 1)
+    assert.equal(foreignBaseline.projection.absent, 0)
+    assert.equal((await gateway.inspect(SESSION_ID)).title, 'Projection title')
+    assert.deepEqual(gateway.diagnostics(), foreignBaseline)
   })
 })
 

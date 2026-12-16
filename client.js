@@ -2475,14 +2475,18 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 /* 1300 clears the settings modal (1000) and the host panels that also use
-   1100, since this backlog shares document.body with them. */
-.dc-backdrop{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.38);padding:16px}
+   1100, since this backlog shares document.body with them. The scrim blurs
+   what shows through a translucent theme; the dialog itself gets an opaque
+   base layer below, because some wallpaper/glass themes make the overlay
+   token semi-transparent and the transcript otherwise shows through the
+   dialog text (issue #1). */
+.dc-backdrop{position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.38);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);padding:16px}
 /* Inline copy for hosts without an overlay seat (dsh-go native UI): the
    same dialog, in the page flow instead of on top of it. */
 .dc-inline-dialog{margin-top:14px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1,#e5e6eb)}
-.dc-inline-dialog .dc-backdrop{position:static;inset:auto;z-index:auto;background:none;padding:0;display:block}
+.dc-inline-dialog .dc-backdrop{position:static;inset:auto;z-index:auto;background:none;padding:0;display:block;-webkit-backdrop-filter:none;backdrop-filter:none}
 .dc-inline-dialog .dc-dialog{width:100%;max-width:none;max-height:none;box-shadow:none;padding:14px}
-.dc-dialog{box-sizing:border-box;width:min(560px,94vw);max-height:88vh;overflow:auto;background:var(--dsw-alias-bg-overlay,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l1,#e5e6eb);border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.28);padding:20px 20px 16px;font:inherit}
+.dc-dialog{box-sizing:border-box;width:min(560px,94vw);max-height:88vh;overflow:auto;background-color:var(--dsw-alias-bg-layer-1,#fff);background-image:linear-gradient(var(--dsw-alias-bg-overlay,#fff),var(--dsw-alias-bg-overlay,#fff));color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l1,#e5e6eb);border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.28);padding:20px 20px 16px;font:inherit}
 .dc-dialog-title{margin:0 0 8px;font-size:16px;font-weight:600;line-height:1.4}
 .dc-dialog-body{margin:0 0 12px;font-size:13px;color:var(--dsw-alias-label-secondary,#646a73);line-height:1.6}
 .dc-section{margin-top:10px}

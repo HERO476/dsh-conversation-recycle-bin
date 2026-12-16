@@ -903,6 +903,29 @@ test('client: the primary button label follows the theme, not a hard-coded white
   )
 })
 
+test('client: the dialog stays opaque over translucent overlay themes (issue #1)', () => {
+  // Some wallpaper / "liquid glass" themes make `--dsw-alias-bg-overlay`
+  // semi-transparent. The plugin used that token as the dialog's ONLY paint
+  // and never blurred the scrim, so the transcript showed through the dialog
+  // text. Pin: blur on the backdrop, opaque base layer under the tint, and no
+  // blur on the inline copy (which sits in the page flow).
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+
+  const backdrop = source.match(/^\.dc-backdrop\{[^}]*\}/m)
+  assert.ok(backdrop, '.dc-backdrop rule must exist')
+  assert.match(backdrop[0], /(?:^|[;{])backdrop-filter:blur\(/, 'the scrim must blur what shows through a translucent theme')
+
+  const inline = source.match(/^\.dc-inline-dialog \.dc-backdrop\{[^}]*\}/m)
+  assert.ok(inline, '.dc-inline-dialog .dc-backdrop rule must exist')
+  assert.match(inline[0], /(?:-webkit-)?backdrop-filter:none/, 'the inline dialog must not blur the page behind it')
+
+  const dialog = source.match(/^\.dc-dialog\{[^}]*\}/m)
+  assert.ok(dialog, 'the standalone .dc-dialog rule must exist')
+  assert.match(dialog[0], /background-color:var\(--dsw-alias-bg-layer-1,/, 'the dialog needs an opaque base layer')
+  assert.match(dialog[0], /background-image:linear-gradient\(var\(--dsw-alias-bg-overlay,/, 'the overlay token may only tint the opaque base')
+  assert.doesNotMatch(dialog[0], /(?:^|[;{])background:var\(--dsw-alias-bg-overlay/, 'the translucent overlay token cannot be the only paint')
+})
+
 
 test('client module: the retention notice reads the field the Host actually sends', async () => {
   const { exported } = await loadClient()

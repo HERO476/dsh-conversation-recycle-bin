@@ -9,6 +9,29 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const read = (name) => readFile(join(root, name), 'utf8')
 const readJson = async (name) => JSON.parse(await read(name))
 
+/**
+ * Does the npm `files` allowlist ship this path?
+ *
+ * `files` is the only authority here: the package has no `.npmignore`, and npm
+ * still applies `files` as an allowlist. Literal entries, bare directories and
+ * single-`*` globs are the three forms this manifest uses.
+ * @param {string[]} files
+ * @param {string} file
+ * @returns {boolean}
+ */
+function coveredBy(files, file) {
+  return files.some((entry) => {
+    if (entry === file) return true
+    if (!entry.includes('*') && file.startsWith(entry.endsWith('/') ? entry : entry + '/')) return true
+    if (entry.includes('*')) {
+      const prefix = entry.slice(0, entry.indexOf('*'))
+      const suffix = entry.slice(entry.lastIndexOf('*') + 1)
+      return file.startsWith(prefix) && file.endsWith(suffix)
+    }
+    return false
+  })
+}
+
 test('manifest: package identity, exports and Bundle/Client declarations', async () => {
   const pkg = await readJson('package.json')
   assert.equal(pkg.name, 'dsh-conversation-recycle-bin')
@@ -39,19 +62,28 @@ test('manifest: package identity, exports and Bundle/Client declarations', async
       optional + ' must stay out of dsh.client.inject: nothing in client.js consumes it, and a disabled row would stall the bundle',
     )
   }
-  const covered = (file) => pkg.files.some((entry) => {
-    if (entry === file) return true
-    if (entry === 'lib' && file.startsWith('lib/')) return true
-    if (entry.includes('*')) {
-      const prefix = entry.slice(0, entry.indexOf('*'))
-      const suffix = entry.slice(entry.lastIndexOf('*') + 1)
-      return file.startsWith(prefix) && file.endsWith(suffix)
-    }
-    return false
-  })
   for (const file of ['lib/index.js', 'client.js', 'cordis.patch.yml', 'config.schema.json', 'icon.svg']) {
-    assert.ok(covered(file), `files does not cover ${file}`)
+    assert.ok(coveredBy(pkg.files, file), `files does not cover ${file}`)
   }
+})
+
+test('manifest: AUDIT snapshots stay out of the published tarball', async () => {
+  const pkg = await readJson('package.json')
+  // `AUDIT-*.md` are point-in-time snapshots that carry this machine's absolute
+  // paths, account name and ports. They are useful in the repository and must
+  // never reach the registry.
+  for (const file of [
+    'AUDIT-INDEX.md',
+    'AUDIT-2026-12-13-desktop-web.md',
+    'AUDIT-2026-10-17-desktop-web.md',
+  ]) {
+    assert.equal(coveredBy(pkg.files, file), false, `files ships ${file} to the registry`)
+  }
+  assert.equal(
+    pkg.files.some((entry) => entry.includes('AUDIT')),
+    false,
+    'files still contains an AUDIT pattern',
+  )
 })
 
 test('manifest: the Host row patch keeps a stable id equal to the package name row', async () => {

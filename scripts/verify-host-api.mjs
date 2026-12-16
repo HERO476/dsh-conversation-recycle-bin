@@ -189,6 +189,140 @@ function connectionAdmissionSelfTest() {
 }
 
 /**
+ * Replace comments (and optionally string bodies) with spaces, preserving every
+ * index.
+ *
+ * The root check must see CODE only: the JSDoc explaining the Cordis 4.2 trap
+ * legitimately contains the text `ctx.root`, and a naive scan flags the very
+ * comment that documents the fix. String bodies are masked for the READ scan
+ * (so a message that mentions `ctx.root` is not a read) but preserved for the
+ * SYMBOL scan, where `Symbol.for('cordis.root')` lives inside a literal.
+ * @param {string} source
+ * @param {boolean} [maskStrings]
+ * @returns {string}
+ */
+function maskCommentsAndStrings(source, maskStrings = true) {
+  const out = source.split('')
+  let state = 'code'
+  for (let index = 0; index < source.length; index += 1) {
+    const ch = source[index]
+    const next = source[index + 1]
+    if (state === 'code') {
+      if (ch === '/' && next === '/') { state = 'line'; out[index] = ' '; out[index + 1] = ' '; index += 1; continue }
+      if (ch === '/' && next === '*') { state = 'block'; out[index] = ' '; out[index + 1] = ' '; index += 1; continue }
+      if (ch === "'") { state = 'single'; continue }
+      if (ch === '"') { state = 'double'; continue }
+      if (ch === '`') { state = 'template'; continue }
+      continue
+    }
+    if (state === 'line') {
+      if (ch === '\n') state = 'code'
+      else out[index] = ' '
+      continue
+    }
+    if (state === 'block') {
+      if (ch === '*' && next === '/') { state = 'code'; out[index] = ' '; out[index + 1] = ' '; index += 1; continue }
+      if (ch !== '\n') out[index] = ' '
+      continue
+    }
+    // String/template body: optionally blank it, but keep the closing quote and escapes.
+    if (ch === '\\') {
+      if (maskStrings === true) {
+        out[index] = ' '
+        if (index + 1 < source.length) { out[index + 1] = ' '; index += 1 }
+      } else {
+        index += 1
+      }
+      continue
+    }
+    if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) {
+      state = 'code'
+      continue
+    }
+    if (maskStrings === true && ch !== '\n') out[index] = ' '
+  }
+  return out.join('')
+}
+
+/**
+ * Does the plugin's root-context read match the Host's Cordis generation?
+ *
+ * Cordis 4.2 removed the plain `root` property: only `Symbol.for('cordis.root')`
+ * exists, and reading `.root` THROWS (`cannot get property "root" without
+ * inject`), which aborts activation before a single route is registered. A
+ * source-shape gate never saw that, so assert both the symbol access and a
+ * guarded legacy read.
+ * @param {string} source plugin entry source
+ * @param {string} cordisVersion installed or declared Cordis version
+ * @returns {string | null} a description of the drift, or null
+ */
+function rootAccessProblem(source, cordisVersion) {
+  const parts = String(cordisVersion ?? '').split('.').map((part) => Number.parseInt(part, 10))
+  const [major, minor] = parts
+  const needsSymbol = Number.isFinite(major) && Number.isFinite(minor) && (major > 4 || (major === 4 && minor >= 2))
+  if (!needsSymbol) return null
+  const code = maskCommentsAndStrings(source)
+  const reads = [...code.matchAll(/\bctx\s*\??\.\s*root\b/gu)]
+  const guarded = [...code.matchAll(/\btry\s*\{/gu)].flatMap((match) => {
+    const open = match.index + match[0].lastIndexOf('{')
+    let depth = 0
+    for (let index = open; index < code.length; index += 1) {
+      if (code[index] === '{') depth += 1
+      else if (code[index] === '}') {
+        depth -= 1
+        if (depth === 0) return [[open + 1, index]]
+      }
+    }
+    return []
+  })
+  const unguarded = reads.filter((read) => !guarded.some(([start, end]) => read.index >= start && read.index < end))
+  if (unguarded.length > 0) return 'a ctx.root read is not inside try/catch'
+  // Accept both shapes the plugin has shipped: the symbol inline in the access,
+  // or a `const ROOT = Symbol.for('cordis.root')` used as `ctx[ROOT]`.
+  const withStrings = maskCommentsAndStrings(source, false)
+  const symbolConstant = withStrings.match(/const\s+([A-Za-z_$][\w$]*)\s*=\s*Symbol\.for\(['"]cordis\.root['"]\)/u)?.[1] ?? ''
+  const key = symbolConstant === '' ? "Symbol\\.for\\(['\"]cordis\\.root['\"]\\)" : `(?:Symbol\\.for\\(['\"]cordis\\.root['\"]\\)|${symbolConstant})`
+  if (!new RegExp(`ctx\\s*(?:\\?\\.)?\\s*\\[\\s*${key}\\s*\\]`, 'u').test(withStrings)) {
+    return `cordis ${cordisVersion} needs ctx[Symbol.for("cordis.root")]`
+  }
+  return null
+}
+
+/** Prove the root assertion goes red for the pre-fix shape and green for the fix. */
+function rootAccessSelfTest() {
+  const broken = 'const root = ctx.root'
+  const fixed = [
+    "const ROOT_CONTEXT_SYMBOL = Symbol.for('cordis.root')",
+    'try {',
+    '  const root = ctx[ROOT_CONTEXT_SYMBOL]',
+    '} catch {}',
+    'try {',
+    '  const legacy = ctx.root',
+    '} catch {}',
+  ].join('\n')
+  const inline = "try { const root = ctx?.[Symbol.for('cordis.root')] } catch {}"
+  // The regression in disguise: the symbol helper exists, but the call site
+  // still reads the throwing property directly. A string-only check passed this.
+  const helperButUnguarded = [
+    "const ROOT_CONTEXT_SYMBOL = Symbol.for('cordis.root')",
+    'function rootOf(ctx) {',
+    '  try { return ctx[ROOT_CONTEXT_SYMBOL] } catch {}',
+    '}',
+    'function slotFor(ctx) { const root = ctx.root }',
+  ].join('\n')
+  if (rootAccessProblem(broken, '4.2.0') === null) return 'root self-test: unguarded ctx.root passed on cordis 4.2'
+  if (rootAccessProblem(helperButUnguarded, '4.2.0') === null) return 'root self-test: an unguarded call site passed behind a helper'
+  const fixedVerdict = rootAccessProblem(fixed, '4.2.0')
+  if (fixedVerdict !== null) return `root self-test: the fixed access failed (${fixedVerdict})`
+  if (rootAccessProblem(inline, '4.2.0') !== null) return 'root self-test: the inline symbol access was not recognised'
+  const commented = `// never read ctx.root in a comment\n${fixed}`
+  if (rootAccessProblem(commented, '4.2.0') !== null) return 'root self-test: a comment mentioning ctx.root was flagged'
+  if (rootAccessProblem(broken, '4.1.0') !== null) return 'root self-test: cordis 4.1 was flagged'
+  if (rootAccessProblem(fixed, '4.2.0-alpha.2') !== null) return 'root self-test: prerelease 4.2 was not parsed'
+  return null
+}
+
+/**
  * Is this parameter list the `(req, res, peer?)` contract?
  *
  * Names may differ (`request`/`response`), because a rename is not drift; the
@@ -318,6 +452,7 @@ function handlerTypeScopeSelfTest() {
 const DECLARED_ASSERTIONS = [
   'host package.json is readable',
   'plugin engines.dsh admits the installed host',
+  'plugin root access matches the Host cordis generation',
   'webServer still supports kind "prefix"',
   'webServer handler keeps the (req, res, peer?) signature',
   'connection still exposes requestRejection or admit',
@@ -680,6 +815,34 @@ async function main() {
     } else {
       record('plugin engines.dsh admits the installed host', satisfiesRange(hostVersion, engine), `${hostVersion} vs ${engine}`)
     }
+
+    // 1b. Cordis 4.2 removed `ctx.root`; an unguarded read THROWS and aborts the
+    //     whole Host half before a route exists. This is a runtime API, invisible
+    //     to every source-shape assertion below, so check it explicitly. Prefer
+    //     the installed package version; fall back to the Host's declared range.
+    const cordisPackage = await host.readFirst([`${hostPkg(host, 'cordis')}/package.json`])
+    let installedCordis = ''
+    try {
+      installedCordis = cordisPackage === null ? '' : String(JSON.parse(cordisPackage).version ?? '')
+    } catch {
+      installedCordis = ''
+    }
+    const declaredCordis = String(
+      hostPackage.dependencies?.['@deepseek-ai/cordis']
+        ?? hostPackage.peerDependencies?.['@deepseek-ai/cordis']
+        ?? '',
+    ).match(/(\d+)\.(\d+)/u)
+    const cordisVersion = installedCordis
+      || (declaredCordis === null ? '' : `${declaredCordis[1]}.${declaredCordis[2]}.0`)
+    const pluginEntry = await readFile(new URL('../lib/index.js', import.meta.url), 'utf8')
+    const rootSelfTest = rootAccessSelfTest()
+    const rootProblem = rootAccessProblem(pluginEntry, cordisVersion)
+    record(
+      'plugin root access matches the Host cordis generation',
+      rootSelfTest === null && rootProblem === null,
+      rootSelfTest
+        ?? `${cordisVersion === '' ? 'cordis version unknown' : `cordis ${cordisVersion}`}${rootProblem ? `: ${rootProblem}` : ''}`,
+    )
 
     // 2. `webServer.register({kind:'prefix'})` 鈥?the whole Host half hangs off
     //    this one call. `handler(req, res)` owns the response lifecycle.

@@ -3,6 +3,71 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.37] — 2026-12-17
+
+对**最新版桌面端 / 网页端**（`@deepseek-ai/dsh-desktop` 与 `@deepseek-ai/dsh` 均为 **0.3.0-rc.3**，Windows stable feed 与 npm `latest`/`next` 一致，内置 Cordis 4.2.1）的复查落地。源码取自 GitHub `release/0.3.36`（远端最新，master 之后 3 个提交）并与工作区同步。0.3.0-rc.3 的 Host 契约 **22/22**、隔离网页 Host 全生命周期与 DOM 级入口全部通过；本版修的是复查中仍能在 rc.3 上复现的**三个插件缺陷**（其中两个是仓库里仍开着的 issue）。基线：`npm test` 15 文件 / **317 例**（+3）、`npm run check` 通过、`npm run check:host-api` **22/22**（0.3.0-rc.3）、`check:host-mount` 通过。
+
+### Fixed
+
+- **单会话 `inspect()` 会推高列表诊断计数（低，诊断正确性；双载体，0.3.36 的 `absent` 计数器引入后显形）**：`gateway.diagnostics()` 的契约是「描述最后一次列表构建」。但 `inspect()`（`/preview`、`/delete` 的逐个预检都会调它）也调用 `readSessionProjection()`，而该函数对 `absent` / `foreignVersion` / `malformed` / `unreadable` 一律自增。实测隔离 rc.3 Host：`total: 5` 时对一个无检查点的空白会话连续 preview，`absent` 从 2 涨到 3、4、5、6——健康 Host 的 `/state` 报出「5 个会话里 6 个没有检查点」。现在 `readSessionProjection(sessionId, { count = true } = {})` 只在列表构建时计数，`inspect()` 传 `count: false`；4 个计数器同一规则。实测修复后 `total: 4 / absent: 2` 在连续 3 次 preview 后保持不变。
+- **未安装记忆库时对话框与设置页吐出原始 ENOENT 与绝对路径，本地化文案不可达（低，双载体；GitHub #2，0.3.28 起仍在）**：`json-index-adapter.js` 的 `probe()` 把 `readIndex()` 抛出的原始错误 `message` 原样作为 `reason`，默认的 lingshu 适配器在从未安装 dsh-memory 的正常配置上因此返回 `ENOENT: no such file or directory, open '<home>/.dsh-memory/.../_index.json'`，Client 的 `adapter.reason.no-memory-store` 字典项永远轮不到。现在 `ENOENT`（索引不存在）被当作「存储不存在」，返回稳定键 `no-memory-store`；其他错误（JSON 损坏、schema 不支持、EACCES 等）仍保留真实消息并走既有脱敏。lingshu 与 generic-json 共用该工厂，一并生效。rc.3 网页端 DOM 实测删除对话框显示 `记忆存储不可用：未检测到与对话关联的记忆存储。`，`/state.memory.adapters[].reason` 为 `no-memory-store`。
+- **半透明 overlay 主题下删除对话框透出正文（中低，桌面壁纸 / 玻璃主题；GitHub #1，0.3.28 起仍在）**：`.dc-dialog` 唯一底色是 `--dsw-alias-bg-overlay`，而该主题把此 token 设为半透明；遮罩 `.dc-backdrop` 也没有模糊。现在遮罩加 `backdrop-filter:blur(6px)`（含 `-webkit-` 前缀），对话框改为不透明 `background-color:var(--dsw-alias-bg-layer-1,#fff)` 打底、`background-image:linear-gradient(var(--dsw-alias-bg-overlay,#fff),var(--dsw-alias-bg-overlay,#fff))` 只做叠色；内联形态（无 overlay 席位的宿主）复位 `backdrop-filter:none`，不模糊页面。无头 Edge DOM 计算样式实测：遮罩 `backdrop-filter: blur(6px)`；把 dialog 上的 overlay token 覆写为 `rgba(255,255,255,0.25)` 后底色仍为不透明的 `rgb(250, 250, 250)`，渐变层才是 25% 白叠色。
+
+### Tests
+
+- 新增 `gateway: inspecting one session does not inflate the list diagnostics`（`test/contract.test.mjs`）：覆盖 `absent` 与 `foreignVersion` 两条路径，断言 `inspect()` 前后 `diagnostics()` 完全不变。
+- 新增 `memory adapters: a missing index is a stable no-memory-store reason, not a raw ENOENT (issue #2)`（`test/memory.test.mjs`）：lingshu 与 generic-json 两个预设对缺失索引都返回稳定键且不携带路径。
+- 新增 `client: the dialog stays opaque over translucent overlay themes (issue #1)`（`test/client-module.test.mjs`）：钉住遮罩模糊、内联复位、对话框不透明底 + 叠色、不得只画 overlay token。
+- 改写两条脱敏用例：`state` 现在断言缺失库返回稳定键 `no-memory-store`；`preview` 的脱敏素材从「缺失库的 ENOENT」换成「存在但 JSON 损坏的库」，继续验证带路径的错误消息（保留 `nodes.json`、不泄漏用户名）。
+- 合计 311 → **314 → 317** 例（+3），15 个测试文件。
+
+### Verified on 0.3.0-rc.3
+
+- 桌面端（`resources/app.asar`：`@deepseek-ai/dsh-desktop 0.3.0-rc.3` / `dsh-desktop-runtime 0.3.0-rc.3`）：`check:host-api` **22/22**（新增的 root 访问断言读到 Cordis **4.2.1**）；`host-contract.snapshot.json` 的 `hostVersion` 刷新为 `0.3.0-rc.3` 且 `--snapshot` 自校验通过；桌面 Host 上 `/conversation-recycle-bin/api/state` 与未知插件路径均 401（前缀已注册、被认证层挡住），未知路径 404。**未重启桌面应用**（用户长期约束），运行中的桌面 Host 仍是 22:31 启动时加载的旧模块；0.3.37 的修复通过同一 runtime 源码的 npm 载体与静态门禁验证。
+- 网页端（`npm i @deepseek-ai/dsh@0.3.0-rc.3` 到隔离目录，独立 `DSH_HOME`，`dsh web --no-open --port 18184`）：`verify-host-mount` 2/2（真实 Host 激活 + `/state` 200 `v0.3.37`）；`verify-host-contract --launch` 全绿（`v0.3.37`）；API 全生命周期 26 项实质断言通过（软删 → 回收站 → 恢复 → `/sessions` 回归、硬删 → confirm → purge、批删 2 条、运行中空白会话的软删与硬删、原生归档触发 auto-archive 入站与恢复、审计 `delete/restore/purge/auto-archive-decision`、`malformed 0`）；purge 后会话目录/检查点/回收站清空。
+- **网页端 DOM 级（headless Edge 159 + CDP）**：会话行真实指针悬停 → 「会话"…"的操作」→ 菜单出现插件 `删除对话…` → 面板渲染（含记忆开关与本地化提示）→ 点「删除」→ `已删除 1 个对话；…`，`/trash` 出现条目；会话头部 `删除对话` 按钮出现并打开同一面板；设置页侧栏出现 `对话删除`，区块、回收站条目与 `恢复` 按钮可见；修复后对话框文案/计算样式复核见上。浏览器控制台无插件错误或警告。
+- 0.3.36 新增能力在 rc.3 上复验：`readSessionLogCwd` 能读 rc.3 新物理格式（首帧仅 header、后续事件各自成帧的 `.v4.jsonl.zstd`）；Host 实写的 v7 检查点（2 个字段 `rows.title/sessionListMetadata`）被正确读取；`absent` 只计真实缺失的检查点。
+
+### Not verified in this release
+
+- **桌面端带 cookie 的 E2E 与 UI DOM 未驱动**：桌面壳的 launch URL 不外泄凭据，本轮未重启应用；桌面证据是静态契约 22/22、快照自校验与真实端口的前缀挂载探测，客户端行为沿用同一份 `client.js` 在网页端（同 rc.3 runtime）的 DOM 证据。
+- **真实壁纸/玻璃主题的像素级截图**：issue #1 的修复只通过无头浏览器的计算样式与 token 覆写验证，没有在真实壁纸主题里采样像素。
+- **rc.3 上的记忆级联写操作**：隔离 `DSH_HOME` 没有灵枢库，`includeMemory:true` 的导出/回滚只在单元测试（fake store）中覆盖。
+
+## [0.3.36] — 2026-12-14
+
+在 registry 上已有 `0.3.34` / `0.3.35` 的前提下发布的增量版：本版**以 `0.3.35` 为基线**，只补它没有的两类运行时缺陷（投影诊断、外部写入检测），以及一条能发现 Cordis 4.2 `ctx.root` 问题的静态门禁；`0.3.34` 的 root 修复、宿主契约工具修复、`0.3.35` 的打包清单修复全部保留，不回退。基线：`npm test` 15 文件 / **314 例**（+3）、`npm run check` 通过、`npm run check:host-api` **22/22**（0.3.0-rc.1）、`npm run check:host-mount` 通过、`check:host-runtime` **7/7**（0.3.0-rc.1）。
+
+### Fixed
+
+- **没有投影检查点的会话被记成 `malformed`（中低，双载体，0.3.33 遗留）**：`readJsonFile()` 对 ENOENT 返回 `undefined`，而 `readSessionProjection()` 只把「抛出的 ENOENT」当作缺失，于是新建/导入/缓存已清空的会话每发生一次 list 重建就让 `projection.malformed` +1；`/state` 报「格式损坏」，`check:host-runtime` 第 7 项在健康 Host 上变红，真正的格式漂移被噪声掩盖。现在先判 `document === undefined` 并计入新增的 `projection.absent`；`readTitles()` 同样把缺失的 `session_projcache.json` 记为 `legacyTitles: 'absent'` 而不是 `no-version`。实测一个无检查点的会话得到 `absent 1 / malformed 0 / legacyTitles absent`，运行态 7/7。
+- **外部写入检测只认 mtime 严格递增（低，数据安全边界；双载体）**：`assertNoForeignWriter()` 用 `second > first` 判断另一个 Host 是否仍在写日志。FAT、部分网络盘与 virtiofs 的时间戳粒度可达 2 s / 4 ms，同一刻度内的真实追加会被漏检并把正在写的日志搬走。现在 `latestWrite()` 返回 `{ mtimeMs, bytes }`，**mtime 前进或总字节数变化**任一成立即拒绝移动；错误详情仍带 `lastWriteAt`。测试用 `utimes` 把 mtime 钉回原值后写入，专门验证 size 信号，消除了在粗粒度文件系统上的抖动。
+- **静态门禁看不到 `ctx.root`（中，验收工具）**：`0.3.34` 已把运行时 `rootOf()` 改为优先读 `Symbol.for('cordis.root')` 并兜底 `ctx.root`，但 `verify-host-api` 没有任何断言覆盖这条路径——同一个回归再出现仍会全绿。新增 `plugin root access matches the Host cordis generation`：当 Host 的 Cordis ≥ 4.2 时，要求插件源码存在真实的 `ctx[Symbol.for('cordis.root')]` 访问，且每一处 `ctx.root` 读取都在 `try/catch` 内；注释与字符串里的 `ctx.root` 不计入（带掩码扫描），并用「helper 存在但调用点裸读」的样本自证会变红。断言数 21 → 22，`host-contract.snapshot.json` 同步。
+- **真实 Host 挂载没有自动化冒烟（中，验收工具）**：新增 `scripts/verify-host-mount.mjs` 与 `test/mount-smoke.test.mjs`：临时写 web profile、把插件挂成 bundle、隔离 `DSH_HOME`、`--no-open --port 0` 启动真实 Host，断言启动日志没有 “did not activate” 且 `/conversation-recycle-bin/api/state` 返回 200。它不进默认 CI（需要安装 Host，0.3.0 还要求 Node ^24.22.3），通过 `npm run check:host-mount -- --host=<dsh 包目录>` 或 `DSH_MOUNT_HOST` / `DSH_MOUNT_NODE` 启用。把 `slotFor` 改回裸 `ctx.root` 后该冒烟会红（`1 entry did not activate` + `/state` 404），证明它确实能抓住 0.3.32 那类回归。
+- **测试清理在 virtiofs 上偶发 EAGAIN（低，仅测试）**：`fs.rm` 的 `maxRetries` 只覆盖 EBUSY/ENOTEMPTY/EPERM 等，容器文件系统会把 `rmdir` 的瞬时 `EAGAIN` 直接抛出，导致 `api.test.mjs` 偶发红。`makeTempHome().cleanup()` 现在对 `EAGAIN` 做最多 8 次退避重试。
+
+### Packaging
+
+- **`AUDIT-*.md` 从发布包中排除（低，发布物；信息泄露面）**：`AUDIT-*.md` 是历史快照，正文含本机绝对路径（`D:\Users\…`）、账号名与端口，此前被 `files` 白名单一并打进 tarball。现在 `files` 中移除 `AUDIT-*.md`（仓库没有 `.npmignore`，`files` 就是权威 allowlist），`npm pack` 后 AUDIT 文件数为 0；仓库内仍保留这些快照。新增用例 `manifest: AUDIT snapshots stay out of the published tarball`，把 `coveredBy()` 抽成可复用判定，防止有人把它加回清单。
+
+### Tests
+
+- 新增 1 例：`gateway: a session without a projection checkpoint is absent, not malformed`；扩写 1 例（v7 标题用例增加 `legacyTitles/absent/malformed` 断言）。
+- 新增 1 例：`manifest: AUDIT snapshots stay out of the published tarball`（发布清单不得覆盖 `AUDIT-*.md`）。
+- 新增 `test/mount-smoke.test.mjs`（1 例，默认 SKIP，真实 Host 下执行）；测试文件 14 → 15，用例 311 → 314。
+
+### Verified on 0.3.0-rc.1
+
+- `npm run check:host-api --host=<dsh 0.3.0-rc.1> --snapshot=host-contract.snapshot.json`：22/22，`plugin root access` 读到 `cordis 4.2.0` 并通过；把调用点改回裸 `ctx.root` 后该项变红。
+- `npm run check:host-mount --host=<dsh 0.3.0-rc.1> --node=<node 24.22.3>`：激活与 `/state` 两项通过。
+- 隔离网页 Host（同一 0.3.0-rc.1）：`check:host-runtime` 7/7（`absent 1`）；软删 → 回收站 → 恢复 → 回列表、硬删 → 回收站 → 彻底删除 → 回收站清空，12/12 步通过。
+- `npm test` 连续 3 次 15/15 文件通过。
+
+### Not verified in this release
+
+- 桌面端 Electron 真机 E2E 未执行（沙箱为 Linux）；桌面正式版同为 `0.3.0-rc.1`、同一 Cordis 4.2 与 Host 运行时，P0 的运行时修复已在 `0.3.34` 发布并被本版保留，但本版新增的挂载冒烟只在 npm 网页 Host 上跑过。
+- 双 Host 共享 `DSH_HOME` 的并发写入仍属静态推断；本版只把检测信号从 mtime 扩到 size，未新增并发载体实测。
+
 ## [0.3.35] — 2026-12-13
 
 修 `0.3.34` 的**发布物缺陷**：安装后的包跑不了 `npm test`。

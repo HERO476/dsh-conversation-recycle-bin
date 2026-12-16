@@ -43,6 +43,7 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 | `AUDIT-2026-11-30-desktop-web.md` | 2026-11-30 | rc.5 桌面端 + 隔离 rc.5 网页端 | 复查 0.3.29 / 修复 0.3.30 |
 | `AUDIT-2026-12-02-desktop-web.md` | 2026-12-02 | rc.5 桌面端 / rc.5 网页端 / 0.2.3-alpha.3 网页端 / alpha.2 桌面壳静态比对 | 发现并修复 B1/B2（0.3.31） |
 | `AUDIT-2026-12-13-desktop-web.md` | 2026-12-13 | 0.3.0-rc.1 桌面端 / 0.3.0-rc.1 隔离网页端全生命周期 | 发现并修复 B1–B5（0.3.34） |
+| `AUDIT-2026-12-17-desktop-web.md` | 2026-12-17 | 源码同步至远端 `release/0.3.36`；**0.3.0-rc.3** 桌面端（静态契约 + 真实端口挂载）/ 隔离 0.3.0-rc.3 网页端全生命周期 + DOM 级 + auto-archive/批删/运行中会话 | 发现并修复 B1（诊断计数）/B2（GitHub #2 ENOENT）/B3（GitHub #1 半透明对话框）（0.3.37） |
 
 ## 2026-11-14 这一轮的口径
 
@@ -96,3 +97,11 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
   已在 `0.3.34` 修复并补 9 例回归测试（301 → 311）。详见 `AUDIT-2026-12-13-desktop-web.md`。
 - 桌面端 UI 仍未取 DOM：CUA 对 Electron 窗口 `getWindows()` 两次超时，进程无
   `--remote-debugging-port`，加它要重启应用。
+
+## 2026-12-17 这一轮的口径
+
+- 源码：`git fetch` 到 `github.com:443` 超时；经 GitHub API 确认远端最新是 **`release/0.3.36`（22becec，ahead 3 / behind 2 vs master）**，用 codeload tarball 下载并与工作区逐文件核对后同步（15 改 + 2 新）。远端 `master` 仍是 0.3.35（4184058）。
+- 基线：桌面 `resources/app.asar` 的 `@deepseek-ai/dsh-desktop` / `dsh-desktop-runtime` 均为 **`0.3.0-rc.3`**（Cordis 4.2.1）；stable feed 与 npm `latest`/`next` 同为 `0.3.0-rc.3`。网页端用 `npm i @deepseek-ai/dsh@0.3.0-rc.3` 到 `test/.tmp/host033`，隔离 `DSH_HOME=test/.tmp/home033` 起 `--port 18184`。
+- 结果：Host 契约 22/22、挂载冒烟 2/2、隔离网页 Host 全生命周期（软删/恢复/硬删/purge/审计/批删/运行中会话/auto-archive 钩子）与 DOM（会话菜单、会话头部操作、设置页区块、删除面板）全部通过。修复了 3 个在 rc.3 上复现的插件缺陷：`inspect()` 推高 `absent` 等列表诊断计数（0.3.36 新计数器显形）、默认无记忆库时原始 ENOENT 泄漏（GitHub #2）、半透明 overlay 主题下对话框透出正文（GitHub #1）。详见 `AUDIT-2026-12-17-desktop-web.md`。
+- 桌面端仍未取 DOM/带 cookie E2E（禁止重启桌面应用），本轮桌面证据 = 直接读 `app.asar` 的静态契约 + 5622 真实端口 401/404 前缀探测；客户端修复的 DOM 证据来自同 rc.3 runtime 的隔离网页端。
+- 复验：`npm test` 15 文件 / **317 例**（316 pass + 1 SKIP）；`npm run check` 通过；`check:host-api` 22/22；`host-contract.snapshot.json#hostVersion = 0.3.0-rc.3`；`check:host-mount` 2/2（`v0.3.37`）。

@@ -236,6 +236,24 @@ test('lingshu adapter: an unsupported schema is reported as unavailable', async 
   }
 })
 
+test('memory adapters: a missing index is a stable no-memory-store reason, not a raw ENOENT (issue #2)', async () => {
+  // Default profiles have no dsh-memory store at all. The raw ENOENT message
+  // carried the absolute `_index.json` path into every dialog; the Client can
+  // only localize a stable reason key, so absence must be reported as the key.
+  const missingRoot = join(process.cwd(), 'test', '.tmp', `md-missing-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`)
+  const lingshu = createLingshuAdapter({ rootDir: missingRoot })
+  const lingshuProbe = await lingshu.probe()
+  assert.equal(lingshuProbe.available, false)
+  assert.equal(lingshuProbe.reason, 'no-memory-store')
+  assert.ok(!String(lingshuProbe.reason).includes(missingRoot))
+
+  const { createGenericJsonAdapter } = await import('../lib/core/memory/generic-json.js')
+  const generic = createGenericJsonAdapter({ indexFile: join(missingRoot, 'nodes.json'), rootDir: missingRoot })
+  const genericProbe = await generic.probe()
+  assert.equal(genericProbe.available, false)
+  assert.equal(genericProbe.reason, 'no-memory-store')
+})
+
 test('memory service: overlapping stores are counted once and protected totals are aggregated', async () => {
   const store = await makeStore()
   try {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { normalizeConfig } from '../lib/core/config.js'
@@ -757,6 +757,8 @@ test('hard delete: a log being written by another instance is not moved', async 
   const home = await makeTempHome()
   try {
     const seeded = await seedSession(home, { sessionId: S1, cwd: 'D:\\Work' })
+    const logFile = join(seeded.dir, 'session.jsonl.zstd')
+    const before = await stat(logFile)
     // The grace window must be LONGER than the gap between seeding and the move.
     // `assertNoForeignWriter` returns early on `age >= grace` WITHOUT looking at
     // the second write, so a 120 ms window made this test a race: it passed
@@ -769,8 +771,15 @@ test('hard delete: a log being written by another instance is not moved', async 
       gateway: { findSessionDir: async () => seeded.dir },
       paths: resolveDataPaths(home.root),
       config: normalizeConfig({ foreignWriterGraceMs: 5_000 }).value,
-      // Simulate the second Host appending during the grace window.
-      delay: async () => { await writeFile(join(seeded.dir, 'session.jsonl.zstd'), Buffer.alloc(32, 3)) },
+      // Simulate the second Host writing during the grace window. The mtime is
+      // pinned back to the pre-write value on purpose: on filesystems with a
+      // coarse timestamp tick (FAT, some network mounts, virtiofs) the write and
+      // the seed can share one mtime, and the detector must still see the size
+      // change. Without this, the test flipped on those filesystems only.
+      delay: async () => {
+        await writeFile(logFile, Buffer.alloc(32, 3))
+        await utimes(logFile, before.atime, before.mtime)
+      },
       logger: { warn: (message) => warnings.push(String(message)) },
     })
     await assert.rejects(
@@ -2664,11 +2673,11 @@ test('trash: stranded memory files offer, and accept, the forced discard', async
   }
 })
 
-test('state: adapter diagnostics are redacted before they cross HTTP', async () => {
-  // `/state` is a SUCCESS response, so it never went through `redactDetails`.
-  // An unreadable memory index surfaces the raw ENOENT message, which carries
-  // an absolute path — and `/state` is the one route that can be read without a
-  // connection fence, so that path was reachable unauthenticated.
+test('state: a missing memory store reports its stable reason, never a raw path', async () => {
+  // `/state` is a SUCCESS response and the one route that can be read without a
+  // connection fence. A store that was never installed used to surface its raw
+  // ENOENT message (absolute `_index.json` path) here and in the dialog. It is
+  // now the stable `no-memory-store` key the Client localizes (issue #2).
   const fixture = await makeFixture({
     configOverrides: {
       memory: {
@@ -2683,8 +2692,7 @@ test('state: adapter diagnostics are redacted before they cross HTTP', async () 
     assert.equal(result.status, 200)
     const state = result.body.state ?? {}
     const reason = String(state.memory?.adapters?.[0]?.reason ?? '')
-    // The username segment only survives if the raw ENOENT message reached the
-    // wire; redaction keeps the basename (`nodes.json`) and drops the rest.
+    assert.equal(reason, 'no-memory-store')
     assert.ok(!reason.includes('someone'), `adapter reason not redacted: ${reason}`)
     assert.equal(typeof state.diagnostics, 'object', `state keys: ${Object.keys(state).join(',')}`)
   } finally {
@@ -2693,32 +2701,41 @@ test('state: adapter diagnostics are redacted before they cross HTTP', async () 
 })
 
 test('preview: adapter diagnostics are redacted before they cross HTTP', async () => {
-  // `/preview` is a SUCCESS response too. When a memory store is missing, both
-  // `adapters[].reason` and `stores[].reason` carry the raw ENOENT message with
-  // an absolute `_index.json` path, and the Client renders `reason` verbatim.
-  // `/state` was fixed for this; `/preview` was missed in the same sweep.
-  const fixture = await makeFixture({
-    configOverrides: {
-      memory: {
-        enabled: true,
-        adapters: ['generic-json'],
-        generic: { indexFile: 'C:\\Users\\someone\\.dsh\\storages\\nodes.json', rootDir: 'C:\\Users\\someone\\.dsh\\storages' },
-      },
-    },
-  })
+  // `/preview` is a SUCCESS response too. A store that EXISTS but is broken
+  // (here: malformed JSON) keeps its real diagnostic message, which names the
+  // index file; both `adapters[].reason` and `stores[].reason` must arrive
+  // redacted. (A merely MISSING store is the stable `no-memory-store` key now,
+  // so it no longer exercises the path redactor — this fixture does.)
+  const brokenDir = join(process.cwd(), 'test', '.tmp', `preview-redact-someone-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`)
+  await mkdir(brokenDir, { recursive: true })
   try {
-    const result = await call(fixture.api, '/preview', { body: { sessionIds: [S1], includeMemory: true, mode: 'soft' } })
-    assert.equal(result.status, 200)
-    const memory = result.body.preview.memory
-    const reasons = [...(memory.adapters ?? []), ...(memory.stores ?? [])]
-      .map((item) => String(item.reason ?? ''))
-      .filter((reason) => reason !== '')
-    assert.ok(reasons.some((reason) => reason.includes('nodes.json')), `expected an unavailable-store reason, got: ${reasons.join(' | ')}`)
-    for (const reason of reasons) {
-      assert.ok(!reason.includes('someone'), `adapter reason not redacted: ${reason}`)
+    const indexFile = join(brokenDir, 'nodes.json')
+    await writeFile(indexFile, '{ not valid json', 'utf8')
+    const fixture = await makeFixture({
+      configOverrides: {
+        memory: {
+          enabled: true,
+          adapters: ['generic-json'],
+          generic: { indexFile, rootDir: brokenDir },
+        },
+      },
+    })
+    try {
+      const result = await call(fixture.api, '/preview', { body: { sessionIds: [S1], includeMemory: true, mode: 'soft' } })
+      assert.equal(result.status, 200)
+      const memory = result.body.preview.memory
+      const reasons = [...(memory.adapters ?? []), ...(memory.stores ?? [])]
+        .map((item) => String(item.reason ?? ''))
+        .filter((reason) => reason !== '')
+      assert.ok(reasons.some((reason) => reason.includes('nodes.json')), `expected an unavailable-store reason, got: ${reasons.join(' | ')}`)
+      for (const reason of reasons) {
+        assert.ok(!reason.includes('someone'), `adapter reason not redacted: ${reason}`)
+      }
+    } finally {
+      await fixture.home.cleanup()
     }
   } finally {
-    await fixture.home.cleanup()
+    await rm(brokenDir, { recursive: true, force: true })
   }
 })
 
