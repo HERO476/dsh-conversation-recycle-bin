@@ -289,7 +289,7 @@ dsh-conversation-recycle-bin/
 │     ├─ auto-archive-store.js   # <dataDir>/auto-archive.json（三态状态，原子写）
 │     ├─ archive-hook.js         # 订阅 workspace/session-archived|unarchiving（同步、不外抛）
 │     └─ api.js                 # 同源 HTTP API、确认 token、限流
-└─ test/                        # 317 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟 + 日志世代择优 + Host 契约探针自检 + 真实 Host 挂载冒烟（按需运行）
+└─ test/                        # 319 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟 + 日志世代择优 + Host 契约探针自检 + npm/hoisted 布局解析 + 真实 Host 挂载冒烟（按需运行）
 ```
 
 ---
@@ -298,9 +298,10 @@ dsh-conversation-recycle-bin/
 
 ```powershell
 cd D:\Users\34332\AI\dsh-conversation-recycle-bin
-npm test                     # 依次跑 test/*.test.mjs（15 个文件、317 个用例）；任一失败仍会跑完全部再汇总
+npm test                     # 依次跑 test/*.test.mjs（15 个文件、319 个用例）；任一失败仍会跑完全部再汇总
 npm run check                # 语法 + manifest
 npm run check:host-api       # 静态契约：本机所装的 dsh 是否仍与插件的用法一致（含归档事件、Cordis root 访问；不需要 Host 在跑，也不需要会话）
+node scripts/verify-host-api.mjs --host=<npm 安装根目录|node_modules/@deepseek-ai/dsh>   # 网页端 npm 安装树同样可查；三种 --host 写法会归一化到 hoisted 安装根
 npm run check:host-mount -- --host=<dsh 包目录> [--node=<Node 24>]   # 真实挂载：隔离 DSH_HOME 起一个 Host，断言无 "did not activate" 且 /state 返回 200
 npm run check:host-runtime -- --launch=<桌面端 Host 启动 URL>   # 运行态：插件是否真的挂载并应答
 ```
@@ -427,7 +428,7 @@ node -e "console.log('b64:' + Buffer.from('your-feedback@example.com','utf8').to
 cd D:\Users\34332\AI\dsh-conversation-recycle-bin
 npm run check                      # 语法 + manifest（含 feedback.js）
 node test/feedback.test.mjs        # 20 个反馈用例
-npm test                           # 全量 317 个用例
+npm test                           # 全量 319 个用例
 
 # 端到端：用本机收件桩观察真实投递路径，不外发邮件
 $env:DSH_CRB_MAIL_API_URL   = 'http://127.0.0.1:9099/emails'

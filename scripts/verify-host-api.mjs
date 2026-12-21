@@ -15,7 +15,13 @@
  * Usage:
  *   node scripts/verify-host-api.mjs [--host=<dir>] [--quiet]
  *
- *   --host  a dsh package directory (the one containing dsh-host-webserver).
+ *   --host  a Host tree: the npm install root, its `node_modules/@deepseek-ai`
+ *           scope directory, the `@deepseek-ai/dsh` package directory, or a
+ *           desktop `resources/app` / `app.asar`. An npm-installed web Host is
+ *           hoisted: the layout helper normalises any of those spellings to
+ *           the root that holds `node_modules/@deepseek-ai/dsh-host-webserver`,
+ *           and the Host manifest is read from `node_modules/@deepseek-ai/dsh/
+ *           package.json` rather than the install root's own package.json.
  *           Defaults to $DSH_HOST_DIR; otherwise the probe looks for
  *           <app.asar>/dsh (Windows desktop), then
  *           $DSH_HOME/profiles/node_modules/@deepseek-ai/dsh.
@@ -31,6 +37,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { existsSync, statSync } from 'node:fs'
 import { homedir, platform } from 'node:os'
 import { join, resolve } from 'node:path'
+import { HOST_MANIFEST_CANDIDATES, isHostManifest, normalizeHostArg } from './host-layout.mjs'
 
 const args = process.argv.slice(2)
 const quiet = args.includes('--quiet')
@@ -634,16 +641,34 @@ async function probeHost(path) {
   } catch {
     return null
   }
-  const text = await reader.readFirst(['dsh/package.json', 'package.json'])
+  const text = await readHostManifest(reader)
   if (text !== null) return reader
   await reader.close?.()
+  return null
+}
+
+/**
+ * The Host manifest, not just any `package.json` in the selected directory.
+ *
+ * An npm-installed web Host is a hoisted tree: the install root's own
+ * `package.json` is a private profile manifest (`{name:'host034'}`), while the
+ * Host package sits at `node_modules/@deepseek-ai/dsh/package.json`. Reading
+ * the root file first made the probe announce the dummy name as the Host
+ * version and skip the engine check. Only accept a manifest whose package name
+ * is actually one of the DSH Host roots.
+ */
+async function readHostManifest(host) {
+  for (const rel of HOST_MANIFEST_CANDIDATES) {
+    const text = await host.read(rel)
+    if (text !== null && isHostManifest(text)) return text
+  }
   return null
 }
 
 async function openHost() {
   if (hostArg !== '') {
     if (existsSync(hostArg) !== true) return null
-    return probeHost(resolve(hostArg))
+    return probeHost(normalizeHostArg(resolve(hostArg)))
   }
   for (const candidate of hostCandidates()) {
     const reader = await probeHost(candidate)
@@ -656,7 +681,7 @@ async function openHost() {
   if (existsSync(profileRoot) === true) {
     console.log(`WARN  no desktop Host tree found; falling back to a profile copy at ${profileRoot}.`)
     console.log('      That is usually the CLI package, not the desktop runtime. Pass --host=<鈥?resources/app> to check the desktop tree.')
-    return openDirectory(profileRoot)
+    return probeHost(normalizeHostArg(resolve(profileRoot)))
   }
   return null
 }
@@ -785,9 +810,9 @@ async function main() {
 
   try {
     const plugin = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-    const hostPkgText = await host.readFirst(['dsh/package.json', 'package.json'])
+    const hostPkgText = await readHostManifest(host)
     if (hostPkgText === null) {
-      record('host package.json is readable', false, 'no dsh/package.json in the selected host')
+      record('host package.json is readable', false, 'no DSH Host manifest in the selected tree')
       return 1
     }
     // `hostPackage`, not `hostPkg`: the latter is the path-resolver function.

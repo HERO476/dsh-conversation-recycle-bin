@@ -3,6 +3,40 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.38] — 2026-12-21
+
+针对**最新版桌面端 / 网页端**（`@deepseek-ai/dsh-desktop` / `dsh-desktop-runtime`、本机桌面 `resources/app.asar`、Windows stable feed、npm `latest`/`next` 均为 **0.3.0-rc.4**）的复查落地。**插件运行时在两端的 rc.4 上未发现新缺陷**：静态契约 22/22、真实挂载 2/2、运行态契约 6/6、隔离 rc.4 网页端 API 全生命周期 37/37、DOM 级入口与自动归档、运行中会话软删、真实灵枢记忆库级联 10/10 全部通过。本版修的是复查中在**网页端 npm 安装树**上复现的两处**自检验收工具缺陷**。
+
+### Fixed
+
+- **`verify-host-api` 读不懂 npm/hoisted 网页端宿主树（中，验收工具；网页端）**：`npm i @deepseek-ai/dsh@0.3.0-rc.4` 的目录结构是「安装根 `package.json`（profile 私有清单）+ `node_modules/@deepseek-ai/dsh/package.json`（Host 清单）+ 同层 hoisted 的其余 `@deepseek-ai/*` 包」。旧探针只按 `dsh/package.json` 或安装根 `package.json` 取 Host 版本，并按相对于所选目录的 `node_modules/@deepseek-ai/<包>` 找兄弟包：
+  - `--host=<npm 安装根>`：把根目录的 `package.json`（例如 `{"name":"host034"}`）当成 Host 清单，打印 `WARN host host034 is outside the regression-tested 0.2 / 0.3 line(s)` 并 **SKIP `plugin engines.dsh admits the installed host`**，22 条断言里 2 条没有真正执行；
+  - `--host=<.../node_modules/@deepseek-ai/dsh>` 或 `--host=<.../node_modules/@deepseek-ai>`：兄弟包在 hoisted 根而不在所选目录下，**10 条断言假红为 `package missing`**（含 `plugin projection version matches the Host checkpoint spec — host null vs plugin 7`）。
+  新增 `scripts/host-layout.mjs`：`normalizeHostArg()` 接受 npm 安装根、`@deepseek-ai` scope 目录、`@deepseek-ai/dsh` 包目录，统一归一化到含 `node_modules/@deepseek-ai/dsh-host-webserver` 的 hoisted 根；`HOST_MANIFEST_CANDIDATES` / `isHostManifest()` 只接受包名为 `@deepseek-ai/dsh` / `dsh-desktop` / `dsh-desktop-runtime` 的清单。`verify-host-api` 的 `probeHost()` / `openHost()` / `main()` 全部改用共享解析；三种 `--host` 写法现在都打印 `@deepseek-ai/dsh 0.3.0-rc.4` 并 22/22 全过。桌面 asar / `resources/app` 的默认行为不变（`dsh/package.json` 仍最先读取）。
+- **`host-contract.snapshot.json` 的 `hostVersion` 停留在 `0.3.0-rc.3`（低，元数据）**：用 `--write-snapshot` 在 rc.4 桌面宿主上刷新为 `0.3.0-rc.4`（22 个断言名不变），自校验通过。
+
+### Tests
+
+- 新增 `probe: an npm-installed web Host tree resolves through its hoisted scope`（`test/host-probe.test.mjs`）：真实临时目录构造 npm 布局，断言三种 `--host` 写法都归一到安装根、`isHostManifest` 拒绝安装根的私有 `package.json`、独立桌面包目录保持不变。
+- 新增 `probe: verify-host-api reads the Host manifest, not the install-root package.json`：钉住探针对 `host-layout.mjs` 的接线，防止回流到只读 `dsh/package.json` + `package.json`。
+- 合计 317 → **319 例**（15 个测试文件）。
+
+### Verified on 0.3.0-rc.4
+
+- 版本基线（2026-12-21）：桌面 `resources/app.asar` 内 `@deepseek-ai/dsh-desktop-runtime 0.3.0-rc.4`（Cordis 4.2.1，进程 31288，端口 12530）；Windows stable feed 与 npm `latest`/`next` 均为 `0.3.0-rc.4`；GitHub `master = abf5150`（v0.3.37，npm latest 0.3.37）无更新。与 rc.3 的 npm 树逐文件哈希对比：Host 侧关键包（webserver / session-persistence-jsonl / session-query-sqlite / session-projection(-cache) / workspace / api-session-controller / api-workspace-controller）内容一致，只有版本号字符串变化；客户端包的实际改动只有构建版本字符串与 `dsh-client-ui-tool`/`dsh-tool-bash` 的 bash `description` 可选处理，未触及插件依赖面。
+- 桌面端：`npm run check` 通过（语法 + manifest 10/10）；`npm run check:host-api` **22/22**（默认读 app.asar 的 rc.4）；`check:host-api --snapshot=host-contract.snapshot.json` 通过；桌面 12530 真实端口 `/conversation-recycle-bin/api/state` 与未知插件路径均 401（前缀已注册、被认证层挡住），未知路径 404。**未重启桌面应用**（用户长期约束）；桌面侧未做带 cookie 的 E2E 与 DOM，客户端证据来自同一 `client.js` 在 rc.4 网页端的 DOM 实测；另外逐文件核对桌面 app.asar 与 npm rc.4：Host 侧关键包 lib 字节一致（客户端仅 CSS module 哈希与构建戳不同）。
+- 网页端：`npm i @deepseek-ai/dsh@0.3.0-rc.4` 隔离安装，`DSH_HOME=test/.tmp/home034`，`dsh web --no-open --port 18185`。启动日志有 `API registered` + `archive hook subscribed`，stderr 0 字节（仅一批错误确认请求留下的 `E_CONFIRM_PHRASE` 日志）；`verify-host-mount` 2/2；`verify-host-contract --token` 6/6；`verify-host-api --host=<npm 根>` 22/22。
+- API 全生命周期（37/37）：5 个合成会话（A/B/D 有 v7 检查点，C/E 无检查点）列表与诊断 `total=5 absent=2 foreignVersion=0 malformed=0`；连续 3 次 preview C 不推高 `absent`；A 软删→回收站（`daysLeft:30`、canRestore/canPurge、日志留盘、workspace archived）→恢复；B 硬删→会话目录移出→trash confirm→`DELETE` purge→检查点清理；C+E 批删（`phrase='2'`，错句 400 E_CONFIRM_PHRASE，正确句 200，逐条恢复）；审计 8 条 `malformed:0`、source `web-ui`；D 未动。另：运行中空白会话软删/恢复通过（预览 events:3, 354 B）。
+- 真实灵枢记忆库级联（10/10）：在隔离 home 写入 schema 2 的 `.dsh-memory/data/mdcg`（2 个可删节点 + 1 个 protected + 1 个引用节点）；preview 计数 2 / protected 1；带记忆硬删后 live 索引仅剩 protected 与引用节点（引用被剥离）、内容文件移出；trash 记录 memory 2；恢复后节点、内容与引用完整还原。
+- DOM 级（headless Edge 159.0.4402.72 + CDP）：关闭首启弹层后真实悬停会话行 → 行内出现「会话“…的操作”」→ 菜单含插件 `删除对话…` → 面板显示标题/大小/模式/记忆开关与本地化「未检测到与对话关联的记忆存储。」；点删除 → `已删除 1 个对话；移入回收站的记忆条目 0 条。` → 侧栏行消失、`/trash` 条目出现、审计 `delete/soft/web-ui`；会话头部 `删除对话` 按钮打开同一面板并可取消；设置页侧栏 `对话删除` 区块显示归档自动清理选择、记忆适配器本地化原因（无原始 ENOENT）、限流 1/20 与回收站条目/恢复/彻底删除；自动归档 ack(on) 后点 Host 的「归档会话」→ 自动入站 `origin:auto-archive, mode:soft, hold:auto-archive, daysLeft:null`、审计 actor `system:archive-auto`，恢复后归档标记清除、侧栏行回归；全程控制台 0 条错误/警告。
+- 面板样式复核（issue #1 回归）：`.dc-backdrop` 计算样式 `backdrop-filter: blur(6px)`；`--dsw-alias-bg-overlay` 覆写为 `rgba(255,255,255,0.25)`、`--dsw-alias-bg-layer-1` 为 `rgb(250,250,250)` 后对话框底色仍为不透明 `rgb(250,250,250)`，渐变层仅为 25% 白叠色。
+
+### Not verified in this release
+
+- 桌面端带 cookie 的 E2E / 桌面窗口 DOM（未重启应用；桌面壳 launch URL 不对外泄漏凭据）。
+- 真实壁纸/玻璃主题的像素级截图（issue #1 仍只是计算样式与 token 覆写验证）。
+- 0.3.0-rc.4 上双 Host 共享 `DSH_HOME` 并发写、低磁盘/杀软占用下的 purge 事务恢复。
+
 ## [0.3.37] — 2026-12-17
 
 对**最新版桌面端 / 网页端**（`@deepseek-ai/dsh-desktop` 与 `@deepseek-ai/dsh` 均为 **0.3.0-rc.3**，Windows stable feed 与 npm `latest`/`next` 一致，内置 Cordis 4.2.1）的复查落地。源码取自 GitHub `release/0.3.36`（远端最新，master 之后 3 个提交）并与工作区同步。0.3.0-rc.3 的 Host 契约 **22/22**、隔离网页 Host 全生命周期与 DOM 级入口全部通过；本版修的是复查中仍能在 rc.3 上复现的**三个插件缺陷**（其中两个是仓库里仍开着的 issue）。基线：`npm test` 15 文件 / **317 例**（+3）、`npm run check` 通过、`npm run check:host-api` **22/22**（0.3.0-rc.3）、`check:host-mount` 通过。

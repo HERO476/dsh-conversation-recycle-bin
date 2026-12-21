@@ -44,6 +44,7 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 | `AUDIT-2026-12-02-desktop-web.md` | 2026-12-02 | rc.5 桌面端 / rc.5 网页端 / 0.2.3-alpha.3 网页端 / alpha.2 桌面壳静态比对 | 发现并修复 B1/B2（0.3.31） |
 | `AUDIT-2026-12-13-desktop-web.md` | 2026-12-13 | 0.3.0-rc.1 桌面端 / 0.3.0-rc.1 隔离网页端全生命周期 | 发现并修复 B1–B5（0.3.34） |
 | `AUDIT-2026-12-17-desktop-web.md` | 2026-12-17 | 源码同步至远端 `release/0.3.36`；**0.3.0-rc.3** 桌面端（静态契约 + 真实端口挂载）/ 隔离 0.3.0-rc.3 网页端全生命周期 + DOM 级 + auto-archive/批删/运行中会话 | 发现并修复 B1（诊断计数）/B2（GitHub #2 ENOENT）/B3（GitHub #1 半透明对话框）（0.3.37） |
+| `AUDIT-2026-12-21-desktop-web.md` | 2026-12-21 | **0.3.0-rc.4** 桌面端（app.asar 静态契约 22/22 + 转发器核对 + 真实端口 401/404 探测）/ 隔离 rc.4 网页端（npm hoisted 布局；API 全生命周期 37/37 + DOM 入口 + auto-archive + 运行中软删 + 真实灵枢记忆库级联 10/10） | 插件运行时无新缺陷；发现并修复验收工具 B1（`verify-host-api` 读不懂 npm/hoisted 网页宿主树）/B2（快照 hostVersion 仍 rc.3）（0.3.38） |
 
 ## 2026-11-14 这一轮的口径
 
@@ -105,3 +106,12 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 - 结果：Host 契约 22/22、挂载冒烟 2/2、隔离网页 Host 全生命周期（软删/恢复/硬删/purge/审计/批删/运行中会话/auto-archive 钩子）与 DOM（会话菜单、会话头部操作、设置页区块、删除面板）全部通过。修复了 3 个在 rc.3 上复现的插件缺陷：`inspect()` 推高 `absent` 等列表诊断计数（0.3.36 新计数器显形）、默认无记忆库时原始 ENOENT 泄漏（GitHub #2）、半透明 overlay 主题下对话框透出正文（GitHub #1）。详见 `AUDIT-2026-12-17-desktop-web.md`。
 - 桌面端仍未取 DOM/带 cookie E2E（禁止重启桌面应用），本轮桌面证据 = 直接读 `app.asar` 的静态契约 + 5622 真实端口 401/404 前缀探测；客户端修复的 DOM 证据来自同 rc.3 runtime 的隔离网页端。
 - 复验：`npm test` 15 文件 / **317 例**（316 pass + 1 SKIP）；`npm run check` 通过；`check:host-api` 22/22；`host-contract.snapshot.json#hostVersion = 0.3.0-rc.3`；`check:host-mount` 2/2（`v0.3.37`）。
+
+## 2026-12-21 这一轮的口径
+
+- 基线：桌面 `resources/app.asar`（`dsh-desktop-runtime 0.3.0-rc.4`，Cordis 4.2.1，pid 31288，端口 12530）、Windows stable feed、npm `latest`/`next` 四方同为 **`0.3.0-rc.4`**；GitHub `master=abf5150`（v0.3.37）= 本地 HEAD = npm latest，无新提交。网页端用 `npm i @deepseek-ai/dsh@0.3.0-rc.4` 到 `test/.tmp/host034`，隔离 `DSH_HOME=test/.tmp/home034`，`dsh web --no-open --port 18185`。
+- rc.3 → rc.4 逐文件哈希比对：Host 侧插件依赖的包内容一致（仅版本串）；客户端仅 bash description 可选处理与构建戳变化；桌面 `app.asar` 与 npm rc.4 的关键 Host 包 lib 字节一致（客户端差异为 CSS Modules 哈希）。
+- 结果：**插件运行时无新缺陷**。桌面 `check:host-api` 22/22、真实端口 401/404 前缀探测通过；隔离 rc.4 网页端 `check:host-api`（修复后）22/22、`check:host-mount` 2/2、`verify-host-contract` 6/6、API 全生命周期 **37/37**、真实灵枢记忆库级联 **10/10**、DOM 级会话菜单/头部入口/设置页/自动归档钩子全部通过、控制台 0 错误。
+- 发现并修复 **验收工具** 缺陷：`verify-host-api` 在 npm/hoisted 网页宿主树上把安装根私有 `package.json` 当 Host 清单（WARN + 引擎断言 SKIP），指包目录/scope 目录则 10 条假红 `package missing`（0.3.38 新增 `scripts/host-layout.mjs` 归一化三种 `--host` 写法并只接受 DSH Host 包名清单）；快照 `hostVersion` 刷新为 `0.3.0-rc.4`。新增 2 例回归测试。
+- 复验：`npm test` 15 文件 / **319 例**（318 pass + 1 SKIP）；`npm run check` 通过；`check:host-api` 22/22（桌面与 npm 网页树三种写法）；`host-contract.snapshot.json#hostVersion = 0.3.0-rc.4`；`check:host-mount` 2/2（`v0.3.38`）。
+- 未重启桌面应用（用户长期约束）；桌面带 cookie E2E/窗口 DOM、真实壁纸主题像素截图、双 Host 共享 DSH_HOME 并发写仍未验证。详见 `AUDIT-2026-12-21-desktop-web.md`。
