@@ -3,6 +3,32 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.39] — 2026-12-24
+
+针对**最新版桌面端 / 网页端**（本机桌面 `resources/app.asar`、Windows stable feed、npm `next` 均为 **0.3.0-rc.5**；npm `latest` 仍为 0.3.0-rc.4）的复查落地。**插件运行时在 rc.5 上未发现新缺陷**：Host 契约 22/22、真实挂载 2/2、运行态契约 6/6、隔离 rc.5 网页端 API 全生命周期、运行中会话软删/恢复、真实灵枢记忆库级联 10/10、DOM 级菜单/面板/头部入口/设置页/自动归档钩子全部通过，插件控制台 0 错误。本版只做 **rc.5 基线登记**（快照刷新与文档落地），不改插件运行时代码。
+
+### Changed
+
+- **`host-contract.snapshot.json#hostVersion` 刷新为 `0.3.0-rc.5`（低，元数据）**：用 `node scripts/verify-host-api.mjs --write-snapshot=host-contract.snapshot.json` 在 rc.5 桌面宿主上重写，22 个断言名不变；`--snapshot=host-contract.snapshot.json` 自校验通过。此前停留在 `0.3.0-rc.4`，只影响“上次在哪个宿主上证明过”的披露，不影响断言执行。
+- 版本：`package.json` / `lib/version.js` `0.3.38 → 0.3.39`；`AUDIT-INDEX.md` 与新增的 `AUDIT-2026-12-24-desktop-web.md` 记录本轮 rc.5 快照。
+
+### Verified on 0.3.0-rc.5
+
+- 版本基线（2026-12-24）：桌面 `app.asar` 内 `@deepseek-ai/dsh-desktop-runtime 0.3.0-rc.5`（Cordis 4.2.1，进程 44944，端口 9988，12-23 更新）；Windows stable feed `0.3.0-rc.5`（releaseDate 2026-12-23T08:50:19Z）；npm `next=0.3.0-rc.5`、`latest=0.3.0-rc.4`；GitHub `master=3cb0462`（v0.3.38）= 本地 HEAD = npm latest，无新提交。
+- rc.4 → rc.5 逐文件哈希对比（npm 树 388 包）：插件依赖的关键 Host 包（`dsh-host-webserver`、`dsh-session-persistence-jsonl`、`dsh-session-query-sqlite`、`dsh-session-projection`/`-cache`、`dsh-workspace`、`dsh-api-session-controller`、`dsh-api-workspace-controller`、`dsh-client-modules` 的模块系统）内容一致，只有版本字符串；实际改动仅 `dsh-tool-pwsh`（`description` 可选）、`dsh-client-ui-tool`（shell 状态行）、`dsh-cua-windows` 原生二进制及构建戳，未触及插件依赖面。桌面 `app.asar` rc.5 与 npm rc.5 的关键 Host 包 lib 字节一致。
+- 桌面端：`npm run check` 通过（语法 + manifest 10/10）；`npm run check:host-api` **22/22**（默认读 app.asar 的 rc.5）；`--snapshot` 自校验通过；9988 真实端口 `/conversation-recycle-bin/api/state` 401、未知路径 404、`/` 401。**未重启桌面应用**（用户长期约束），桌面侧无带 cookie 的 E2E 与窗口 DOM。
+- 网页端：`npm i @deepseek-ai/dsh@0.3.0-rc.5` 隔离安装，`DSH_HOME=test/.tmp/home035`，`dsh web --no-open --port 18186`；启动有 `API registered` + `archive hook subscribed`，stderr 无插件异常；`verify-host-mount` 2/2；`verify-host-contract --token` 6/6；`verify-host-api --host=<npm 根>` 22/22。
+- API 全生命周期：5 个合成会话（v7 检查点 + 无检查点）列表与诊断 `total=5 absent=2 foreignVersion=0 malformed=0`；3 次 preview 无检查点会话不推高 `absent`；A 软删（日志留盘、workspace 归档、回收站 `daysLeft:30`）→恢复；B 硬删→trash confirm→`DELETE` purge→检查点清理；C+E 批删（`phrase:'2'`，错句 400，正确句 200，逐条恢复）；审计 10 条、`malformed:0`；运行中空白会话软删/恢复 4/4；D 未动。
+- 真实灵枢记忆库级联（10/10）：schema 2 的 `.dsh-memory/data/mdcg`（2 可删 + 1 protected + 1 引用节点）；preview `total=2 protected=1`；带记忆硬删后 live 索引仅剩 protected 与引用节点、引用被剥离、内容文件移出；trash 记录 `memory:2`；恢复后节点/内容/引用完整还原。
+- DOM 级（headless Edge 159.0.4402.78 + CDP）：关闭首启弹层后真实悬停行 → 行内「会话“…的操作”」→ 菜单含 `删除对话…` → 面板显示标题/大小/两种模式/记忆开关与「未检测到与对话关联的记忆存储。」；点删除 → `已删除 1 个对话；移入回收站的记忆条目 0 条。` → 行消失、`/trash` 有 `mode:soft` 条目、审计 `delete/soft/web-ui`；头部 `删除对话` 按钮打开同一面板；设置页 `对话删除` 显示归档自动清理状态、记忆适配器本地化（无 ENOENT）、限流与回收站条目；自动归档 ack(on) 后点 `归档会话` → 自动入站 `origin:auto-archive, hold:auto-archive, daysLeft:null`，恢复后归档标记清除；控制台 0 条插件错误/警告。
+- 半透明主题回归（issue #1）：`.dc-backdrop` 计算样式 `blur(6px)`；overlay token 覆写为 25% 白后对话框底色仍为不透明 `rgb(250,250,250)`，渐变层仅叠色。
+
+### Not verified in this release
+
+- 桌面端带 cookie 的 E2E / 桌面窗口 DOM（未重启应用；桌面壳 launch URL 不对外泄漏凭据）。
+- 真实壁纸/玻璃主题的像素级截图（issue #1 仍只是计算样式与 token 覆写验证）。
+- 双 Host 共享 `DSH_HOME` 并发写、低磁盘/杀软占用下的 purge 事务恢复。
+
 ## [0.3.38] — 2026-12-21
 
 针对**最新版桌面端 / 网页端**（`@deepseek-ai/dsh-desktop` / `dsh-desktop-runtime`、本机桌面 `resources/app.asar`、Windows stable feed、npm `latest`/`next` 均为 **0.3.0-rc.4**）的复查落地。**插件运行时在两端的 rc.4 上未发现新缺陷**：静态契约 22/22、真实挂载 2/2、运行态契约 6/6、隔离 rc.4 网页端 API 全生命周期 37/37、DOM 级入口与自动归档、运行中会话软删、真实灵枢记忆库级联 10/10 全部通过。本版修的是复查中在**网页端 npm 安装树**上复现的两处**自检验收工具缺陷**。

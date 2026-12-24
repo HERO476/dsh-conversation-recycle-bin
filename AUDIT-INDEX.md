@@ -45,6 +45,7 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 | `AUDIT-2026-12-13-desktop-web.md` | 2026-12-13 | 0.3.0-rc.1 桌面端 / 0.3.0-rc.1 隔离网页端全生命周期 | 发现并修复 B1–B5（0.3.34） |
 | `AUDIT-2026-12-17-desktop-web.md` | 2026-12-17 | 源码同步至远端 `release/0.3.36`；**0.3.0-rc.3** 桌面端（静态契约 + 真实端口挂载）/ 隔离 0.3.0-rc.3 网页端全生命周期 + DOM 级 + auto-archive/批删/运行中会话 | 发现并修复 B1（诊断计数）/B2（GitHub #2 ENOENT）/B3（GitHub #1 半透明对话框）（0.3.37） |
 | `AUDIT-2026-12-21-desktop-web.md` | 2026-12-21 | **0.3.0-rc.4** 桌面端（app.asar 静态契约 22/22 + 转发器核对 + 真实端口 401/404 探测）/ 隔离 rc.4 网页端（npm hoisted 布局；API 全生命周期 37/37 + DOM 入口 + auto-archive + 运行中软删 + 真实灵枢记忆库级联 10/10） | 插件运行时无新缺陷；发现并修复验收工具 B1（`verify-host-api` 读不懂 npm/hoisted 网页宿主树）/B2（快照 hostVersion 仍 rc.3）（0.3.38） |
+| `AUDIT-2026-12-24-desktop-web.md` | 2026-12-24 | **0.3.0-rc.5** 桌面端（app.asar 静态契约 22/22 + 9988 真实端口探测 + 与 npm rc.5 关键包字节比对）/ 隔离 rc.5 网页端（npm hoisted 布局；API 全生命周期、运行中软删、真实灵枢记忆库级联 10/10、DOM 菜单/面板/头部入口/设置页/auto-archive） | 插件运行时无新缺陷；仅刷新快照 `hostVersion = 0.3.0-rc.5` 并登记基线（0.3.39） |
 
 ## 2026-11-14 这一轮的口径
 
@@ -115,3 +116,12 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 - 发现并修复 **验收工具** 缺陷：`verify-host-api` 在 npm/hoisted 网页宿主树上把安装根私有 `package.json` 当 Host 清单（WARN + 引擎断言 SKIP），指包目录/scope 目录则 10 条假红 `package missing`（0.3.38 新增 `scripts/host-layout.mjs` 归一化三种 `--host` 写法并只接受 DSH Host 包名清单）；快照 `hostVersion` 刷新为 `0.3.0-rc.4`。新增 2 例回归测试。
 - 复验：`npm test` 15 文件 / **319 例**（318 pass + 1 SKIP）；`npm run check` 通过；`check:host-api` 22/22（桌面与 npm 网页树三种写法）；`host-contract.snapshot.json#hostVersion = 0.3.0-rc.4`；`check:host-mount` 2/2（`v0.3.38`）。
 - 未重启桌面应用（用户长期约束）；桌面带 cookie E2E/窗口 DOM、真实壁纸主题像素截图、双 Host 共享 DSH_HOME 并发写仍未验证。详见 `AUDIT-2026-12-21-desktop-web.md`。
+
+## 2026-12-24 这一轮的口径
+
+- 基线：本机桌面 `resources/app.asar`（`dsh-desktop-runtime 0.3.0-rc.5`，Cordis 4.2.1，pid 44944，端口 9988，12-23 更新）与 Windows stable feed、npm `next` 同为 **`0.3.0-rc.5`**；npm `latest` 仍是 `0.3.0-rc.4`。网页端用 `npm i @deepseek-ai/dsh@0.3.0-rc.5` 到 `test/.tmp/host035`，隔离 `DSH_HOME=test/.tmp/home035`，`dsh web --no-open --port 18186`。
+- rc.4 → rc.5 逐文件哈希比对（388 包）：插件依赖的关键 Host 包内容一致（仅版本串）；实际改动为 `dsh-tool-pwsh` 的 `description` 可选、`dsh-client-ui-tool` 的 shell 状态行、`dsh-cua-windows` 原生二进制与构建戳。桌面 `app.asar` 与 npm rc.5 关键 Host 包 lib 字节一致。
+- 结果：**插件运行时无新缺陷**。桌面 `check:host-api` 22/22、9988 端口 401/404 前缀探测通过；隔离 rc.5 网页端 `check:host-api` 22/22（安装根与包目录两种写法）、`check:host-mount` 2/2、`verify-host-contract` 6/6、API 全生命周期通过、运行中空白会话软删/恢复 4/4、真实灵枢记忆库级联 10/10、DOM 菜单/面板/头部入口/设置页/auto-archive 钩子全部通过、插件控制台 0 错误。
+- 修复/登记：快照 `hostVersion` 由 `0.3.0-rc.4` 刷新为 **`0.3.0-rc.5`**（22 断言名不变），版本 `0.3.38 → 0.3.39`；无运行时代码改动。
+- 复验：`npm run check` 通过；`npm test` 15 文件 / **319 例**（318 pass + 1 SKIP）；`check:host-api` 22/22（桌面与 npm rc.5）；`host-contract.snapshot.json#hostVersion = 0.3.0-rc.5`；`check:host-mount` 2/2（`v0.3.39`）。
+- 未重启桌面应用（用户长期约束）；桌面带 cookie E2E/窗口 DOM、真实壁纸主题像素截图、双 Host 共享 DSH_HOME 并发写仍未验证。详见 `AUDIT-2026-12-24-desktop-web.md`。
