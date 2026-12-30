@@ -62,8 +62,13 @@ async function main() {
   let log = ''
   try {
     await seedProfile(home)
+    // Electron's ASAR-aware Node can execute a Host entry inside app.asar, but
+    // Windows rejects an ASAR path as a child process working directory. The
+    // Host resolves its own modules from the script path, so a real cwd is
+    // enough for the packaged Desktop layout.
+    const hostCwd = hostDir.toLowerCase().includes('.asar') ? process.cwd() : hostDir
     child = spawn(nodeBin, [join(hostDir, 'lib', 'bin.js'), 'web', '--no-open', '--port', '0'], {
-      cwd: hostDir,
+      cwd: hostCwd,
       env: { ...process.env, DSH_HOME: home, NO_COLOR: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     })

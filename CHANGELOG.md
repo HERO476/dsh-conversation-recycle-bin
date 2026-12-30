@@ -3,6 +3,27 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.41] — 2026-12-30
+
+面向 DSH **0.4.0-rc.2** 的兼容修复。0.3.40 已把 `engines.dsh` 放宽到 `<0.5.0-0`，但插件仍直接读取 0.4 已移除的 `Workspace.path`。典型会话凭 `sessionIds` 仍能删除，因此此前的生命周期验收没有暴露它；但 `/sessions` 与 `/preview` 的工作区路径为空，按 cwd 判定归属的回退永远不命中，`allowedWorkspaceRoots` 在会话缺 cwd 时也失去工作区目录兜底。
+
+### Fixed
+
+- **DSH 0.4 工作区目录解析（兼容阻断）**：`lib/host/gateway.js` 新增 `workspaceDirectory(registry, workspace)`：优先通过 `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` 读取默认环境主目录（DSH 0.4 的公开替代接口），0.2/0.3 宿主回退到旧 `workspace.path`。列表行的 `workspace.path` / `workspacePath`、`inspect()`、按 cwd 的归属回退以及 `allowedWorkspaceRoots` 所用路径统一走该入口。环境记录缺失或损坏时只把目录降级为 `null`，`sessionIds` 的归属不受影响。
+- **挂载冒烟在 Windows Desktop `app.asar` 布局下无法启动（验收工具）**：`scripts/verify-host-mount.mjs` 用实时的进程 `cwd` 启动 `app.asar` 内的 Host（Windows 不允许把 ASAR 内路径作为子进程工作目录）；npm/普通目录布局保持原行为。
+- **`host-contract.snapshot.json#hostVersion`** 刷新为 `0.4.0-rc.2`（22 个断言名不变）。
+- 版本：`package.json` / `lib/version.js` `0.3.40 → 0.3.41`；README 状态与用例数同步。
+
+### Tests
+
+- `test/contract.test.mjs` 新增 3 例 DSH 0.4 工作区形态（无 `Workspace.path`，仅 `defaultEnvironmentId` + `environments.mainDirectory`）：列表/详情解析、cwd 归属回退、环境不可解析时的降级。
+- 15 个测试文件 / **323 例**（322 pass + 1 按需 SKIP）。
+
+### Verified on 0.4.0-rc.2
+
+- 全部插件测试通过；`verify-host-api --host=<installed @deepseek-ai/dsh>` **22/22**；隔离真实 Host 的挂载冒烟 **2/2**（插件激活，`/state` 200，`v0.3.41`，`connectionFence=true`）。
+- 当前桌面 profile 中以本地 link 安装修复版：`list_bundles` 无 `incompatible-version`，`list_plugins` 的 `include:conversation-recycle-bin` 为 `active`；会话菜单（order 500）、详情头部（order 100）、设置页（order 1300）、全局 overlay 四个 Client 槽位均为 `active`。
+
 ## [0.3.40] — 2026-12-27
 
 针对**最新版桌面端 / 网页端**（本机桌面 `resources/app.asar`、Windows stable feed、npm `next` 均为 **0.4.0-rc.1**，12-26 发布；npm `latest` 仍为 0.3.0-rc.5，`alpha=0.4.0-alpha.3`）的复查落地。本轮发现并修复 1 个**阻断级**缺陷：`engines.dsh` 上界是 `<0.4.0-0`，0.4.0-rc.1 的 Host 据此**跳过加载整个插件**（`skipping profile bundle "dsh-conversation-recycle-bin" … incompatible`），桌面端与网页端的所有插件路由 404、UI 入口消失。放宽上界后，在隔离的 0.4.0-rc.1 网页 Host 上完成全部运行态验收（Host 契约 22/22、真实挂载 2/2、运行态契约 6/6、API 全生命周期 28 项、运行中会话软删/恢复与硬删/purge、真实灵枢记忆库级联 13/13、DOM 菜单/面板/头部入口/设置区/自动归档），桌面端 `app.asar` 静态契约 22/22。
