@@ -50,6 +50,17 @@ test('probe: every line inside engines.dsh is regression tested or explicitly wa
   assert.ok(!/hostLine !== '0\.2'/u.test(probe), 'the old hard-coded 0.2 comparison is gone')
 })
 
+test('probe: engines.dsh admits the 0.4 line and still stops before 0.5', () => {
+  // 0.4.0-rc.1 ships a new Cordis line (4.3) and a session-format catalogue
+  // (v4 multi-frame zstd logs, write leases). The plugin was exercised on that
+  // host; an engines.dsh upper bound of <0.4.0-0 makes the Host skip the whole
+  // bundle with "skipping profile bundle … incompatible" and every route 404s.
+  const engine = String(pkg.engines?.dsh ?? '')
+  assert.ok(testedLines().includes('0.4'), '0.4 is declared as a regression-tested Host line')
+  assert.match(engine, /<0\.5\.0-0/u, 'the upper bound is above the 0.4 line')
+  assert.doesNotMatch(engine, /<0\.4\.0-0/u, 'the bound that made 0.4.0-rc.1 skip the bundle is gone')
+})
+
 test('probe: the handler assertion is scoped to the HTTP route type', () => {
   // 0.3.0 declares a four-argument `WebUpgradeRoute.handler` beside
   // `WebRoute.handler`. A whole-file scan reads that as HTTP drift.

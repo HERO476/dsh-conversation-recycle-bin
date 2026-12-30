@@ -3,6 +3,31 @@
 All notable changes to `dsh-conversation-recycle-bin` are documented here.
 The format follows Keep a Changelog; the project uses Semantic Versioning.
 
+## [0.3.40] — 2026-12-27
+
+针对**最新版桌面端 / 网页端**（本机桌面 `resources/app.asar`、Windows stable feed、npm `next` 均为 **0.4.0-rc.1**，12-26 发布；npm `latest` 仍为 0.3.0-rc.5，`alpha=0.4.0-alpha.3`）的复查落地。本轮发现并修复 1 个**阻断级**缺陷：`engines.dsh` 上界是 `<0.4.0-0`，0.4.0-rc.1 的 Host 据此**跳过加载整个插件**（`skipping profile bundle "dsh-conversation-recycle-bin" … incompatible`），桌面端与网页端的所有插件路由 404、UI 入口消失。放宽上界后，在隔离的 0.4.0-rc.1 网页 Host 上完成全部运行态验收（Host 契约 22/22、真实挂载 2/2、运行态契约 6/6、API 全生命周期 28 项、运行中会话软删/恢复与硬删/purge、真实灵枢记忆库级联 13/13、DOM 菜单/面板/头部入口/设置区/自动归档），桌面端 `app.asar` 静态契约 22/22。
+
+### Fixed
+
+- **`engines.dsh` 不包含 0.4 线，导致 0.4.0-rc.1 的 Host 跳过加载插件（阻断，桌面端 + 网页端）**：`package.json#engines.dsh` 为 `>=0.2.1-rc.2 <0.4.0-0`。在 0.4.0-rc.1 上，Host 打印 `skipping profile bundle "dsh-conversation-recycle-bin": Error: Plugin dsh-conversation-recycle-bin@0.3.39 is incompatible with dsh 0.4.0-rc.1: requirements {"engines.dsh":">=0.2.1-rc.2 <0.4.0-0"}`，不加载该 bundle；结果桌面端真实端口 `/conversation-recycle-bin/api/state` 404（与未知路由同码）、隔离网页端 `verify-host-mount` 激活通过但 `/state` 404、`/sessions` 0 行、所有删除入口消失。修复：上界放宽为 `<0.5.0-0`（`0.2.x` / `0.3.x` / `0.4.x` 三条线已回归）。修复前实测的隔离网页端「5 行会话 → 0 行」与 428 确认失败都是该缺陷的下游表现；修复后全部通过。
+- **`verify-host-api` 的回归测试线还停在 `0.2` / `0.3`（低，验收工具）**：`REGRESSION_TESTED_HOST_LINES` 加入 `'0.4'`；`test/host-probe.test.mjs` 新增 1 例回归（`0.4` 在测试线内、上界为 `<0.5.0-0` 且旧的 `<0.4.0-0` 已移除）。
+- **`host-contract.snapshot.json#hostVersion` 刷新为 `0.4.0-rc.1`（低，元数据）**：`verify-host-api --write-snapshot` 在 0.4.0-rc.1 桌面宿主上重写，22 个断言名不变；`--snapshot` 自校验通过。
+- 版本：`package.json` / `lib/version.js` `0.3.39 → 0.3.40`；README 的 `engines.dsh` 说明、测试用例数（319 → 320）与「已知限制」第 1/17 条更新；`AUDIT-INDEX.md` 与新增的 `AUDIT-2026-12-27-desktop-web.md` 记录本轮 0.4.0-rc.1 快照。
+
+### Verified on 0.4.0-rc.1
+
+- 版本基线（2026-12-27）：桌面 `app.asar` 内 `@deepseek-ai/dsh-desktop-runtime 0.4.0-rc.1`（内置 Cordis **4.3.0**，Host 进程 pid 19944，端口 **7556**，12-26 更新）；Windows stable feed `0.4.0-rc.1`（releaseDate `2026-12-26T16:15:14.778Z`）；npm `next=0.4.0-rc.1`、`latest=0.3.0-rc.5`、`alpha=0.4.0-alpha.3`。网页端用 `npm install @deepseek-ai/dsh@0.4.0-rc.1`（666 包）到 `test/.tmp/host040`，隔离 `DSH_HOME=test/.tmp/home040`，`dsh web --no-open --port 18187`。
+- 0.3.0-rc.5 → 0.4.0-rc.1 是大改版（391 包，395 个包有差异）：`dsh-session-persistence-jsonl` 引入格式目录（v0..v4 迁移）与删除预留/写租约，`dsh-workspace` 新增 `deleteSession`（永久删除并级联子代理/旁路会话），`dsh-base` / `dsh-web-app` 新增 `session-search-sqlite`、`session-environment`、`auxiliary-model` 等，`cordis` 4.2.1 → **4.3.0**，客户端大量包改版。**插件依赖的公开契约面仍兼容**：`verify-host-api` 22/22（唯一失败项是 engines，放宽后全绿），四个 Slot 仍被贡献，`webServer` 前缀路由与 `handler(req,res,peer?)` 不变，`connection.admit` 不变，archive 事件仍发布，projection 版本仍为 7。
+- 0.4 物理格式观察：zstd 会话日志要求**首帧只含一行 header**（`assertZstdHeaderFrame`），后续事件另起帧；单帧整文件会被 Host 当作损坏日志过滤（夹具需两帧写入，插件恢复时是原样搬移日志，不受影响）。0.4 Host 自带 `workspaceRegistry.deleteSession`，但 stock Web/桌面 UI 没有调用方，插件仍走自己的可逆移动式删除，实测无冲突。
+- 桌面端：`npm run check` 10/10；`npm test` 15 文件 / **320 例**（319 pass + 1 按需 SKIP）；`npm run check:host-api` **22/22**（app.asar 直接读取，0.4.0-rc.1 / Cordis 4.3.0）；`--snapshot` 自校验通过。**未重启桌面应用**（用户长期约束）。
+- 桌面端就地生效（未重启应用）：修复 `engines.dsh` 后 `plugin_manager list_bundles` 中本插件 0.3.40 无 `incompatible-version` 错误；调用 `plugin_manager set_bundle { target: 'dsh-conversation-recycle-bin', enabled: true }` 返回 `application:"applied"`、`changed:false`（HMR `reconcileProfile` 就地重算），随后 `list_plugins` 出现 `include:conversation-recycle-bin` `enabled:true, fiberPhase:"active"`（316 → 318，同批 `include:turn-recovery` 也恢复 active）；7556 端口 `/conversation-recycle-bin/api/state` 由 404 变为 401（已挂载、被认证层挡住），未知路径仍 404、`/` 401。
+- 隔离网页端：放宽 engines 后 `verify-host-mount` 2/2（`v0.3.40 connectionFence=true`）、`verify-host-contract --token` 6/6（`foreignVersion 0, malformed 0`）、`verify-host-api --host=<npm 根|dsh 包目录>` 均 22/22。启动无 `did not activate`、无 `session list unavailable`。
+- API 全生命周期 28/28：5 个合成会话（v4 两帧 zstd 日志 + v7 检查点）`/sessions` 5 行、A/B/D 标题来自投影、C/E 无检查点 `absent:2 malformed:0`；A 软删（日志留盘、`archived:true`、trash `mode:soft daysLeft:30`）→恢复；B 硬删→confirm→`DELETE` purge（目录+检查点清除）；C+E 批删（`phrase:'2'`，错句 400，正确 200，逐条恢复）；审计 8 条 `malformed:0`；D 未动。
+- 运行中会话（0.4 写租约下）：启动页创建的空白会话 `live:true`，软删 18ms → 回收站 → 恢复；硬删 27ms → 目录移走 → confirm + purge 清空，宿主无报错，插件日志无异常。
+- 真实灵枢记忆库级联 13/13：schema 2 `_index.json`（n1/n2 属 E、n3 protected、n4 属 C 且 `depends_on:['n1']`）；preview `total=2 protected=1`；带记忆硬删后 live 索引只剩 n3/n4、n4 引用被剥离、n1/n2 内容文件移出、n3 保留；trash `memory:2`；恢复后 4 节点、内容与引用完整还原。
+- DOM 级（headless Edge 159.0.4402.78 + CDP）三轮：侧栏渲染 5 行（A/D 标题正确）；真实悬停 A → 行内「会话“…的操作”」→ 菜单含 `删除对话…` → 对话框显示标题/大小/两种模式/记忆开关与记忆状态；取消关闭；头部 `aria-label="删除对话"` 按钮出现；设置 → `对话删除` 面板完整渲染（自动归档状态、记忆适配器本地化、限制与回收站空态）；ack(on) 后点原生 `归档会话` → 自动入站 `origin:auto-archive, hold:auto-archive, daysLeft:null`，恢复后取消归档；控制台 0 错误。
+- 未重启桌面端导致的验证边界：桌面 Host 已就地加载并经 `list_plugins` active + 端口 404→401 确认，但桌面侧无带 cookie E2E / 窗口 DOM；0.5.x 未验证；真实壁纸/玻璃主题像素截图、双 Host 共享 `DSH_HOME` 并发写继承上一轮「未验证」。
+
 ## [0.3.39] — 2026-12-24
 
 针对**最新版桌面端 / 网页端**（本机桌面 `resources/app.asar`、Windows stable feed、npm `next` 均为 **0.3.0-rc.5**；npm `latest` 仍为 0.3.0-rc.4）的复查落地。**插件运行时在 rc.5 上未发现新缺陷**：Host 契约 22/22、真实挂载 2/2、运行态契约 6/6、隔离 rc.5 网页端 API 全生命周期、运行中会话软删/恢复、真实灵枢记忆库级联 10/10、DOM 级菜单/面板/头部入口/设置页/自动归档钩子全部通过，插件控制台 0 错误。本版只做 **rc.5 基线登记**（快照刷新与文档落地），不改插件运行时代码。

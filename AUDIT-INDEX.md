@@ -46,6 +46,7 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 | `AUDIT-2026-12-17-desktop-web.md` | 2026-12-17 | 源码同步至远端 `release/0.3.36`；**0.3.0-rc.3** 桌面端（静态契约 + 真实端口挂载）/ 隔离 0.3.0-rc.3 网页端全生命周期 + DOM 级 + auto-archive/批删/运行中会话 | 发现并修复 B1（诊断计数）/B2（GitHub #2 ENOENT）/B3（GitHub #1 半透明对话框）（0.3.37） |
 | `AUDIT-2026-12-21-desktop-web.md` | 2026-12-21 | **0.3.0-rc.4** 桌面端（app.asar 静态契约 22/22 + 转发器核对 + 真实端口 401/404 探测）/ 隔离 rc.4 网页端（npm hoisted 布局；API 全生命周期 37/37 + DOM 入口 + auto-archive + 运行中软删 + 真实灵枢记忆库级联 10/10） | 插件运行时无新缺陷；发现并修复验收工具 B1（`verify-host-api` 读不懂 npm/hoisted 网页宿主树）/B2（快照 hostVersion 仍 rc.3）（0.3.38） |
 | `AUDIT-2026-12-24-desktop-web.md` | 2026-12-24 | **0.3.0-rc.5** 桌面端（app.asar 静态契约 22/22 + 9988 真实端口探测 + 与 npm rc.5 关键包字节比对）/ 隔离 rc.5 网页端（npm hoisted 布局；API 全生命周期、运行中软删、真实灵枢记忆库级联 10/10、DOM 菜单/面板/头部入口/设置页/auto-archive） | 插件运行时无新缺陷；仅刷新快照 `hostVersion = 0.3.0-rc.5` 并登记基线（0.3.39） |
+| `AUDIT-2026-12-27-desktop-web.md` | 2026-12-27 | **0.4.0-rc.1** 桌面端（app.asar 静态契约 22/22 + 7556 真实端口 404 取证）/ 隔离 rc.1 网页端（npm hoisted 布局；真实挂载、API 全生命周期 28/28、运行中会话软删/恢复与硬删/purge、真实灵枢记忆库级联 13/13、DOM 菜单/面板/头部入口/设置区/auto-archive） | 发现并修复 B1：`engines.dsh` 不包含 0.4 线导致 Host 跳过加载（阻断）；新增 0.4 回归线并刷新快照（0.3.40） |
 
 ## 2026-11-14 这一轮的口径
 
@@ -125,3 +126,12 @@ node scripts/verify-host-contract.mjs --token=<`dsh web` URL 里的 token>
 - 修复/登记：快照 `hostVersion` 由 `0.3.0-rc.4` 刷新为 **`0.3.0-rc.5`**（22 断言名不变），版本 `0.3.38 → 0.3.39`；无运行时代码改动。
 - 复验：`npm run check` 通过；`npm test` 15 文件 / **319 例**（318 pass + 1 SKIP）；`check:host-api` 22/22（桌面与 npm rc.5）；`host-contract.snapshot.json#hostVersion = 0.3.0-rc.5`；`check:host-mount` 2/2（`v0.3.39`）。
 - 未重启桌面应用（用户长期约束）；桌面带 cookie E2E/窗口 DOM、真实壁纸主题像素截图、双 Host 共享 DSH_HOME 并发写仍未验证。详见 `AUDIT-2026-12-24-desktop-web.md`。
+
+## 2026-12-27 这一轮的口径
+
+- 基线：本机桌面 `resources/app.asar`（`dsh-desktop-runtime 0.4.0-rc.1`，Cordis **4.3.0**，pid 19944，端口 7556，12-26 更新）与 Windows stable feed（releaseDate `2026-12-26T16:15:14.778Z`）、npm `next` 同为 **0.4.0-rc.1**；npm `latest` 仍是 `0.3.0-rc.5`，`alpha=0.4.0-alpha.3`。网页端用 `npm i @deepseek-ai/dsh@0.4.0-rc.1`（666 包）到 `test/.tmp/host040`，隔离 `DSH_HOME=test/.tmp/home040`，`dsh web --no-open --port 18187`。
+- 发现并修复 **B1（阻断）**：`engines.dsh` 上界仍是 `<0.4.0-0`，0.4.0-rc.1 的 Host 据此**跳过加载整个插件**（`skipping profile bundle "dsh-conversation-recycle-bin" … incompatible`），桌面 7556 端口 `/conversation-recycle-bin/api/state` 404，隔离网页端 `/state` 404、`/sessions` 0 行。放宽为 `>=0.2.1-rc.2 <0.5.0-0` 并在 0.4.0-rc.1 上验收：Host 契约 22/22、真实挂载 2/2、运行态 6/6、API 全生命周期 28/28、运行中会话软删/恢复与硬删/purge、真实灵枢记忆库级联 13/13、DOM 菜单/面板/头部入口/设置区/auto-archive 全部通过、控制台 0 错误。
+- 验收工具：`verify-host-api` 的 `REGRESSION_TESTED_HOST_LINES` 加入 `'0.4'`（新增 1 例回归测试）；`host-contract.snapshot.json#hostVersion` 用 `--write-snapshot` 刷新为 `0.4.0-rc.1`（22 断言名不变）；版本 `0.3.39 → 0.3.40`。
+- 0.4 观察：`cordis` 4.2.1 → 4.3.0；会话存储引入 v0–v4 格式目录，zstd 会话日志要求**首帧只含一行 header**；`dsh-workspace` 新增 `deleteSession`（stock UI 无调用方，插件仍走可逆移动式删除，实测无冲突）；客户端/设置页大量改版但插件四个 Slot 与注入面仍成立。
+- 复验：`npm run check` 10/10；`npm test` 15 文件 / **320 例**（319 pass + 1 SKIP）；`check:host-api` 22/22（桌面 app.asar 与 npm rc.1 两种写法）；`check:host-mount` 2/2（`v0.3.40`）。详见 `AUDIT-2026-12-27-desktop-web.md`。
+- 未重启桌面应用：`plugin_manager set_bundle(enabled:true)` 触发 HMR `reconcileProfile`，运行中的桌面 Host **已就地加载 0.3.40**（`list_plugins` `include:conversation-recycle-bin` `fiberPhase:active`；7556 `/state` 404 → 401、未知路径 404）；桌面侧带 cookie E2E/窗口 DOM、0.5.x 线仍未验证。

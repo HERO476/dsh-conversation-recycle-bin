@@ -2,8 +2,8 @@
 
 给 DeepSeek Harness (DSH) Web 增加「删除对话」：会话列表的「…」菜单与会话详情页头部各有一个删除入口；确认框内可勾选「同时删除关联记忆」（默认不勾选），并实时显示将被影响的记忆条数。删除默认进入插件回收站，可恢复；每次操作写入审计日志；批量删除有上限与限流，批量软删除需输入数量，彻底删除一键执行；事务任一步失败即回滚。
 
-> 状态：`0.3.22`，Host + Web Client 双半，零构建（plain JS ESM），只依赖宿主已发布的公开扩展点。
-> 运行要求：**Node.js ≥ 22.15**（Host 侧用到 `readdir(..., { recursive: true })`、`AbortSignal` 等 22.x 行为），DSH `>=0.2.1-rc.2 <0.3.0-0`（`package.json` 的 `engines.dsh` 已如实声明，DSH 安装校验会据此拒绝范围外版本；上界是刻意的：0.2.2 与 0.3.x 之间没有承诺兼容）。
+> 状态：`0.3.40`，Host + Web Client 双半，零构建（plain JS ESM），只依赖宿主已发布的公开扩展点。
+> 运行要求：**Node.js ≥ 22.15**（Host 侧用到 `readdir(..., { recursive: true })`、`AbortSignal` 等 22.x 行为），DSH `>=0.2.1-rc.2 <0.5.0-0`（`package.json` 的 `engines.dsh` 已如实声明，DSH 安装校验会据此拒绝范围外版本；0.2.x / 0.3.x / 0.4.x 三条线已回归，上界是刻意的：0.5.x 尚未验证）。
 > 包名：`dsh-conversation-recycle-bin`（原 `dsh-delete-conversation` 因 npm 被他人占用而改名，见 CHANGELOG 0.2.0）。
 > 本 README 同时是设计说明与验收依据；安装/回滚步骤见 [INSTALL.md](INSTALL.md)；变更见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -289,7 +289,7 @@ dsh-conversation-recycle-bin/
 │     ├─ auto-archive-store.js   # <dataDir>/auto-archive.json（三态状态，原子写）
 │     ├─ archive-hook.js         # 订阅 workspace/session-archived|unarchiving（同步、不外抛）
 │     └─ api.js                 # 同源 HTTP API、确认 token、限流
-└─ test/                        # 319 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟 + 日志世代择优 + Host 契约探针自检 + npm/hoisted 布局解析 + 真实 Host 挂载冒烟（按需运行）
+└─ test/                        # 320 个用例，覆盖用户要求的 5 类场景 + live 删除 + 记忆锁 + 原地刷新 + 部分失败/跨进程/未完成条目 + 反馈通道 + 归档自动入站 + Client 半渲染冒烟 + 日志世代择优 + Host 契约探针自检 + npm/hoisted 布局解析 + 真实 Host 挂载冒烟（按需运行）
 ```
 
 ---
@@ -298,7 +298,7 @@ dsh-conversation-recycle-bin/
 
 ```powershell
 cd D:\Users\34332\AI\dsh-conversation-recycle-bin
-npm test                     # 依次跑 test/*.test.mjs（15 个文件、319 个用例）；任一失败仍会跑完全部再汇总
+npm test                     # 依次跑 test/*.test.mjs（15 个文件、320 个用例）；任一失败仍会跑完全部再汇总
 npm run check                # 语法 + manifest
 npm run check:host-api       # 静态契约：本机所装的 dsh 是否仍与插件的用法一致（含归档事件、Cordis root 访问；不需要 Host 在跑，也不需要会话）
 node scripts/verify-host-api.mjs --host=<npm 安装根目录|node_modules/@deepseek-ai/dsh>   # 网页端 npm 安装树同样可查；三种 --host 写法会归一化到 hoisted 安装根
@@ -327,7 +327,7 @@ npm run check:host-runtime -- --launch=<桌面端 Host 启动 URL>   # 运行态
 
 ## 8. 已知限制
 
-1. DSH 没有官方会话删除 API；hard 模式是插件自己负责的「移动式删除」。对 live 会话会先通过官方 `sessionController.cancel` + `workspaceRegistry.archiveSession({stopActivity:true})` 停机并等待 `liveDrainMs`，但底层日志布局仍可能与宿主升级耦合（升级后请先跑测试/在测试会话上验证）。
+1. DSH 0.4.0-rc.1 起宿主自带了 `workspaceRegistry.deleteSession`（永久删除会话并级联子代理/旁路会话），但没有可逆回收站与记忆级联，本插件仍使用自己负责的「移动式删除」；对 live 会话会先通过官方 `sessionController.cancel` + `workspaceRegistry.archiveSession({stopActivity:true})` 停机并等待 `liveDrainMs`，底层日志布局（0.4 起 zstd 日志要求首帧只含一行 header）仍可能与宿主升级耦合（升级后请先跑测试/在测试会话上验证）。
 2. `workspace.json` 里的 `archivedSessionIds`：非 live 会话的 hard 删除会无条件 `unarchiveSession` 清理归档标记；live 会话则**保留归档墓碑**，防止已排队的唤醒在日志移走后重新创建会话（恢复回收站条目会清除墓碑）。宿主没有公开「Agent 已释放」通知，因此已彻底清理的 live 条目可能留下一个无害的归档 id；若宿主以后改变归档语义需复核。同理，hard 删除 live 会话后，被删会话的 live 对象可能仍留在**当前宿主进程**的内存列表里（磁盘日志已移走），侧栏由归档墓碑隐藏；宿主重启后该对象不再出现。这也是「不整页刷新」仍能立即让列表正确的原因之一。
 3. 灵枢适配器不写其删除台账（§5.1）；跨节点引用只处理 `edges/depends_on/derived_from` 三个已知字段。
 4. 投影缓存清理是 best-effort；旧日志/附件按宿主语义保留。
@@ -344,7 +344,7 @@ npm run check:host-runtime -- --launch=<桌面端 Host 启动 URL>   # 运行态
 14. **`requireSameOrigin` 在桌面端不构成防护。** 桌面壳的 `forwardWebRequest` 会删掉 `origin` / `sec-fetch-site` 再转发，插件对「没有 Origin」的请求按放行处理（插件自己的注释也写了这点）。桌面端的真实边界是 DSH `connection` 层；`requireSameOrigin` 只在 Web 端有意义。
 15. **跨插件写索引的冲突会被报出来，而不是被吞掉。** 勾选「一并删除关联记忆」时，插件会把节点从 `md_cg` 的 `_index.json` 里摘掉、写回、再读一遍确认；如果并发的 `md_cg` 把节点写了回来，删除会以 `E_MEMORY_CONFLICT`（可重试）失败而不是宣称成功。它是 `retryable: true` 的普通拒绝——重试即可。
 16. **本机宿主树被第三方工具动过，结论按 stock 宿主判定。** `resources\app.reapply-failed-20261119` 是一次失败的 reapply（内容仍是 rc.5），`.dsh/dsh-purge/unpacked-asar.json` 的记账还停在 rc.3 的尺寸，但当前 `app.asar` 内部 `.dshpurge.bak` 计数为 0（未打补丁）。所以「rc.5 上成立」指的是宿主原件的行为；干净安装上再复验一次仍然值得做。
-17. `engines.dsh` 的上界已放宽到 `<0.4.0-0`（旧值 `<0.3.0-0` 会让 0.3.0 的宿主直接**拒绝加载**插件）。代价是区间覆盖了本版本未回归验证的宿主线：`check:host-api` 在 `0.2` / `0.3` 之外的宿主上会打印 `WARN`，发布前应在该宿主上跑完整套件与一次真实删除。
+17. `engines.dsh` 的上界已放宽到 `<0.5.0-0`（旧值 `<0.4.0-0` 会让 0.4.0-rc.1 的宿主直接跳过加载插件，旧值 `<0.3.0-0` 会让 0.3.0 的宿主直接**拒绝加载**插件）。`check:host-api` 的回归测试线为 `0.2` / `0.3` / `0.4`，在这之外的宿主上会打印 `WARN`，发布前应在该宿主上跑完整套件与一次真实删除。
 
 ---
 
@@ -428,7 +428,7 @@ node -e "console.log('b64:' + Buffer.from('your-feedback@example.com','utf8').to
 cd D:\Users\34332\AI\dsh-conversation-recycle-bin
 npm run check                      # 语法 + manifest（含 feedback.js）
 node test/feedback.test.mjs        # 20 个反馈用例
-npm test                           # 全量 319 个用例
+npm test                           # 全量 320 个用例
 
 # 端到端：用本机收件桩观察真实投递路径，不外发邮件
 $env:DSH_CRB_MAIL_API_URL   = 'http://127.0.0.1:9099/emails'

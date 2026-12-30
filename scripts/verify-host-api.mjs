@@ -152,7 +152,7 @@ function isUpgradeSignature(params) {
  * outside the set anyone ran. Adding a line here is a claim about testing, so it
  * belongs next to the run that produced it, not in a version compare.
  */
-const REGRESSION_TESTED_HOST_LINES = ['0.2', '0.3']
+const REGRESSION_TESTED_HOST_LINES = ['0.2', '0.3', '0.4']
 
 /**
  * Does this Host's connection package still expose an admission API?
@@ -825,7 +825,7 @@ async function main() {
     // which is worse than a build this release was never run against. The trade
     // is that the range now covers untested lines, so say so instead of implying
     // support. The list below is the set of Host lines the release was actually
-    // exercised on — 0.2.x through 0.3.x — and a new line has to be added here
+    // exercised on — 0.2.x through 0.4.x — and a new line has to be added here
     // deliberately, together with the run that justified it.
     const hostLine = hostVersion.split('.').slice(0, 2).join('.')
     if (REGRESSION_TESTED_HOST_LINES.includes(hostLine) !== true) {
