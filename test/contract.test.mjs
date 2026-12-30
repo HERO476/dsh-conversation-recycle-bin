@@ -259,3 +259,76 @@ test('gateway: a row stays pinned only while the registry says so', async () => 
     assert.equal((await gateway.inspect(SESSION_ID)).pinned, false)
   })
 })
+
+test('gateway: a DSH 0.4 workspace without path resolves its directory from the default environment', async () => {
+  await withFixture(7, async ({ paths, ctx }) => {
+    const baseGet = ctx.get.bind(ctx)
+    const lookups = []
+    const registry = {
+      environments: {
+        mainDirectory(id) {
+          lookups.push(id)
+          if (id !== 'env-v3') throw new Error('ENVIRONMENT_UNKNOWN')
+          return '/work/project'
+        },
+      },
+      list: () => [{
+        id: 'ws-v3',
+        title: 'V3 workspace',
+        defaultEnvironmentId: 'env-v3',
+        sessionIds: [SESSION_ID],
+      }],
+    }
+    ctx.get = (name) => (name === 'workspaceRegistry' ? registry : baseGet(name))
+    const gateway = createSessionGateway({ ctx, paths, now: () => 1_700_000_000_800 })
+
+    const rows = await gateway.list()
+    assert.equal(rows[0].workspace.id, 'ws-v3')
+    assert.equal(rows[0].workspace.path, '/work/project', 'the list row exposes the environment directory')
+    assert.equal(rows[0].workspacePath, '/work/project')
+    const detail = await gateway.inspect(SESSION_ID)
+    assert.equal(detail.workspace.id, 'ws-v3')
+    assert.equal(detail.workspace.path, '/work/project', 'inspect exposes the environment directory too')
+    assert.ok(lookups.length > 0)
+    assert.ok(lookups.every((id) => id === 'env-v3'))
+  })
+})
+
+test('gateway: cwd-containment fallback compares against the DSH 0.4 default environment directory', async () => {
+  await withFixture(7, async ({ paths, ctx }) => {
+    const baseGet = ctx.get.bind(ctx)
+    const registry = {
+      environments: { mainDirectory: (id) => (id === 'env-v3' ? '/work' : '') },
+      // The session is not in sessionIds: ownership can only come from cwd containment.
+      list: () => [{ id: 'ws-v3', title: 'V3 workspace', defaultEnvironmentId: 'env-v3', sessionIds: [] }],
+    }
+    ctx.get = (name) => (name === 'workspaceRegistry' ? registry : baseGet(name))
+    const gateway = createSessionGateway({ ctx, paths, now: () => 1_700_000_000_900 })
+
+    const rows = await gateway.list()
+    assert.equal(rows[0].workspaceId, 'ws-v3')
+    assert.equal(rows[0].workspace.path, '/work')
+    const detail = await gateway.inspect(SESSION_ID)
+    assert.equal(detail.workspaceId, 'ws-v3')
+    assert.equal(detail.workspace.path, '/work')
+  })
+})
+
+test('gateway: an unresolvable DSH 0.4 environment keeps sessionIds ownership instead of throwing', async () => {
+  await withFixture(7, async ({ paths, ctx }) => {
+    const baseGet = ctx.get.bind(ctx)
+    const registry = {
+      environments: { mainDirectory: () => { throw new Error('ENVIRONMENT_UNKNOWN') } },
+      list: () => [{ id: 'ws-v3', title: 'V3 workspace', defaultEnvironmentId: 'missing-env', sessionIds: [SESSION_ID] }],
+    }
+    ctx.get = (name) => (name === 'workspaceRegistry' ? registry : baseGet(name))
+    const gateway = createSessionGateway({ ctx, paths, now: () => 1_700_000_001_000 })
+
+    const rows = await gateway.list()
+    assert.equal(rows[0].workspaceId, 'ws-v3', 'the id still establishes ownership')
+    assert.equal(rows[0].workspace.path, null, 'an unavailable environment leaves only the directory unknown')
+    const detail = await gateway.inspect(SESSION_ID)
+    assert.equal(detail.workspaceId, 'ws-v3')
+    assert.equal(detail.workspace.path, null)
+  })
+})
